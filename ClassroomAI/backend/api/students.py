@@ -2,15 +2,32 @@
 ClassroomAI - Student Management & Consent Endpoints
 """
 
+import json
 from typing import List
-from fastapi import APIRouter, Depends, HTTPException
+import cv2
+import numpy as np
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from sqlalchemy.orm import Session
 
 from ..database.connection import get_db
-from ..database.models import Student, ConsentRecord, SeatingAssignment
+from ..database.models import Student, ConsentRecord, SeatingAssignment, StudentFaceEmbedding
 from ..schemas.schemas import StudentCreate, StudentResponse, ConsentUpdate, SeatingAssignmentCreate
+from src.face_recognition.face_detector import FaceDetector
+from src.face_recognition.arcface import ArcFaceEmbedder
 
 router = APIRouter(prefix="/students", tags=["Students"])
+
+_face_detector = None
+_arcface_embedder = None
+
+
+def _get_face_tools():
+    global _face_detector, _arcface_embedder
+    if _face_detector is None:
+        _face_detector = FaceDetector()
+    if _arcface_embedder is None:
+        _arcface_embedder = ArcFaceEmbedder()
+    return _face_detector, _arcface_embedder
 
 
 @router.get("", response_model=List[StudentResponse])
@@ -19,6 +36,7 @@ def list_students(db: Session = Depends(get_db)):
     results = []
     for s in students:
         consent = s.consent
+        has_emb = db.query(StudentFaceEmbedding).filter(StudentFaceEmbedding.student_id == s.id).first() is not None
         results.append(
             StudentResponse(
                 id=s.id,
@@ -27,6 +45,7 @@ def list_students(db: Session = Depends(get_db)):
                 email=s.email,
                 consent_given=consent.consent_given if consent else False,
                 alternative_attendance_mode=consent.alternative_attendance_mode if consent else "MANUAL_REVIEW",
+                face_enrolled=has_emb,
                 created_at=s.created_at
             )
         )
@@ -76,8 +95,77 @@ def update_consent(student_id: str, consent_in: ConsentUpdate, db: Session = Dep
     consent.consent_given = consent_in.consent_given
     if consent_in.alternative_mode:
         consent.alternative_attendance_mode = consent_in.alternative_mode
+
+    purged = 0
+    if not consent_in.consent_given:
+        purged = (
+            db.query(StudentFaceEmbedding)
+            .filter(StudentFaceEmbedding.student_id == student_id)
+            .delete()
+        )
+
     db.commit()
-    return {"message": "Consent updated successfully", "consent_given": consent.consent_given}
+    return {
+        "message": "Consent updated successfully",
+        "consent_given": consent.consent_given,
+        "purged_embeddings": purged,
+    }
+
+
+@router.post("/{student_id}/face-enroll")
+async def enroll_student_face(
+    student_id: str,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+):
+    student = db.query(Student).filter(Student.id == student_id).first()
+    if not student:
+        raise HTTPException(status_code=404, detail="Student not found.")
+
+    consent = db.query(ConsentRecord).filter(ConsentRecord.student_id == student_id).first()
+    if not consent or not consent.consent_given:
+        raise HTTPException(
+            status_code=403,
+            detail="Biometric face enrollment rejected: informed consent has not been granted.",
+        )
+
+    raw_bytes = await file.read()
+    np_arr = np.frombuffer(raw_bytes, np.uint8)
+    image = cv2.imdecode(np_arr, cv2.IMREAD_COLOR)
+    if image is None:
+        raise HTTPException(status_code=400, detail="Invalid image file.")
+
+    detector, embedder = _get_face_tools()
+    if not embedder.is_pretrained_loaded:
+        raise HTTPException(
+            status_code=503,
+            detail="Pretrained ArcFace weights are not loaded; cannot enroll face embeddings.",
+        )
+
+    face_res = detector.detect_face_in_crop(image)
+    if face_res is None or face_res.get("is_fallback", False):
+        raise HTTPException(
+            status_code=400,
+            detail="No genuine face detected in reference photograph. Please upload a clear frontal face photo.",
+        )
+
+    embedding = embedder.extract_embedding(face_res["face_crop"])
+    emb_record = StudentFaceEmbedding(
+        student_id=student_id,
+        embedding_json=json.dumps([round(float(x), 6) for x in embedding]),
+        model_name=embedder.onnx_path.name,
+    )
+    db.add(emb_record)
+    db.commit()
+
+    total = db.query(StudentFaceEmbedding).filter(StudentFaceEmbedding.student_id == student_id).count()
+    return {
+        "message": "Reference face enrolled successfully",
+        "student_id": student_id,
+        "embedding_dim": len(embedding),
+        "model_name": embedder.onnx_path.name,
+        "total_embeddings": total,
+    }
 
 
 @router.post("/seating")

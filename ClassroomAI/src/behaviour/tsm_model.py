@@ -153,7 +153,7 @@ class TSMBehaviourClassifier:
             probs[-1] = 1.0
             return ("other_or_unknown", 0.0, probs)
 
-        frames = self.buffers[track_id]
+        frames = list(self.buffers[track_id])
         # Pad up to 8 if needed
         while len(frames) < self.num_segments:
             frames.append(frames[-1])

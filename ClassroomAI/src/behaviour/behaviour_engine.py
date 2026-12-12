@@ -27,21 +27,24 @@ class BehaviourObservation:
     xgboost_prediction: str
     is_observable: bool = True
     details: Dict[str, Any] = field(default_factory=dict)
-    disclaimer: str = "Experimental observable activity estimate; does not measure mental attention or intelligence."
+    disclaimer: str = (
+        "Experimental observable activity estimate; XGBoost weights are synthetic/unvalidated "
+        "and do not measure mental attention or definitive behaviour."
+    )
 
 
 class BehaviourEngine:
     """
-    Synchronizes TSM temporal sequence analysis and XGBoost structured classification
-    for tracked classroom students.
+    Synchronizes structured pose/head-pose features with XGBoost classification
+    (and optional TSM when genuinely trained weights are available).
     """
 
-    def __init__(self, tsm_weight: float = 0.45, xgb_weight: float = 0.55):
+    def __init__(self, tsm_weight: float = 0.0, xgb_weight: float = 1.0):
         self.tsm_weight = tsm_weight
         self.xgb_weight = xgb_weight
 
         self.feature_extractor = ClassroomFeatureExtractor()
-        self.tsm_classifier = TSMBehaviourClassifier()
+        self.tsm_classifier = TSMBehaviourClassifier() if tsm_weight > 0.0 else None
         self.xgb_classifier = XGBoostBehaviourClassifier()
 
         # Cumulative observation durations per track_id:
@@ -77,16 +80,48 @@ class BehaviourEngine:
                 is_observable=False
             )
 
-        # 1. Update TSM video sequence buffer
-        self.tsm_classifier.push_frame(track_id, student_crop)
-        tsm_class, tsm_conf, tsm_probs = self.tsm_classifier.predict_behaviour(track_id)
+        # 1. TSM disabled by default until genuinely trained weights exist
+        if self.tsm_classifier is not None and self.tsm_weight > 0.0:
+            self.tsm_classifier.push_frame(track_id, student_crop)
+            tsm_class, _tsm_conf, tsm_probs = self.tsm_classifier.predict_behaviour(track_id)
+        else:
+            tsm_class = "disabled_untrained"
+            tsm_probs = None
 
-        # 2. Extract structured features for XGBoost
+        # 2. Extract MediaPipe Pose & Face Mesh features
         features = self.feature_extractor.extract_features(student_crop, phone_nearby=phone_nearby)
+        head_orient = features["head_orientation"]
+        posture = features["posture"]
+        is_observable = bool(head_orient.is_valid or posture.is_valid or phone_nearby)
+
+        if not is_observable:
+            if track_id not in self.behaviour_durations:
+                self.behaviour_durations[track_id] = {c: 0.0 for c in BEHAVIOUR_CLASSES}
+            self.behaviour_durations[track_id]["other_or_unknown"] += delta_time_sec
+            return BehaviourObservation(
+                track_id=track_id,
+                primary_behaviour="other_or_unknown",
+                confidence=0.0,
+                tsm_prediction=tsm_class,
+                xgboost_prediction="unobservable",
+                is_observable=False,
+                details={
+                    "head_direction": head_orient.direction,
+                    "pose_valid": posture.is_valid,
+                    "head_valid": head_orient.is_valid,
+                    "mouth_open_ratio": head_orient.mouth_open_ratio,
+                    "mouth_open": head_orient.mouth_open,
+                    "model_validation_status": "UNVALIDATED_SYNTHETIC_XGBOOST",
+                },
+            )
+
         xgb_class, xgb_conf, xgb_probs = self.xgb_classifier.predict(features["vector"])
 
-        # 3. Ensemble multi-modal probabilities
-        blended_probs = (self.tsm_weight * tsm_probs) + (self.xgb_weight * xgb_probs)
+        # 3. Use XGBoost (or blend if TSM explicitly enabled)
+        if tsm_probs is not None:
+            blended_probs = (self.tsm_weight * tsm_probs) + (self.xgb_weight * xgb_probs)
+        else:
+            blended_probs = xgb_probs
         top_idx = int(np.argmax(blended_probs))
         primary_behaviour = BEHAVIOUR_CLASSES[top_idx]
         confidence = round(float(blended_probs[top_idx]), 3)
@@ -104,12 +139,18 @@ class BehaviourEngine:
             xgboost_prediction=xgb_class,
             is_observable=True,
             details={
-                "head_direction": features["head_orientation"].direction,
-                "pitch": features["head_orientation"].pitch,
-                "yaw": features["head_orientation"].yaw,
-                "hand_raised": features["posture"].hand_raised,
-                "hands_near_desk": features["posture"].hands_near_desk,
-                "hands_near_face": features["posture"].hands_near_face
+                "head_direction": head_orient.direction,
+                "pitch": head_orient.pitch,
+                "yaw": head_orient.yaw,
+                "roll": head_orient.roll,
+                "pose_valid": posture.is_valid,
+                "head_valid": head_orient.is_valid,
+                "hand_raised": posture.hand_raised,
+                "hands_near_desk": posture.hands_near_desk,
+                "hands_near_face": posture.hands_near_face,
+                "mouth_open_ratio": head_orient.mouth_open_ratio,
+                "mouth_open": head_orient.mouth_open,
+                "model_validation_status": "UNVALIDATED_SYNTHETIC_XGBOOST",
             }
         )
 

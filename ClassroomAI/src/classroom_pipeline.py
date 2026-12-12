@@ -56,18 +56,28 @@ class ClassroomAIPipeline:
         self.lecture_duration_minutes = lecture_duration_minutes
 
         logger.info("Initializing ClassroomAI Core ML Modules...")
-        self.detector = StudentDetector(model_path=yolo_model_path, conf_threshold=conf_threshold, device=device)
-        self.tracker = StudentTracker(model_path=yolo_model_path, conf_threshold=conf_threshold, device=device)
+        self.tracker = StudentTracker(
+            model_path=yolo_model_path,
+            conf_threshold=conf_threshold,
+            device=device,
+            track_classroom_objects=True,
+        )
+        self.detector = self.tracker  # Single shared YOLO model instance
         self.face_detector = FaceDetector()
         self.embedder = ArcFaceEmbedder()
         self.face_matcher = FaceMatcher(similarity_threshold=0.55)
         self.behaviour_engine = BehaviourEngine()
         self.attendance_engine = AttendanceEngine(session_id, lecture_duration_minutes)
 
-        # Track ID to Student ID cautious association mapping
+        # Track ID to Student ID cautious association mapping (temporary, pruned on track loss)
         self.track_to_student: Dict[int, str] = {}
+        self.track_identity_confidence: Dict[int, float] = {}
+        # Physical presence of unrecognized/uncertain tracks for teacher review
+        self.uncertain_tracks: Dict[int, Dict[str, Any]] = {}
         # Timelines per verified student
         self.timelines: Dict[str, StudentObservationTimeline] = {}
+        self._last_timestamp: Optional[float] = None
+        self._closed: bool = False
 
         logger.info("ClassroomAI Pipeline fully initialized and ready.")
 
@@ -77,14 +87,16 @@ class ClassroomAIPipeline:
         roll_number: str,
         name: str,
         reference_face_rgb: Optional[np.ndarray] = None,
-        consent_given: bool = True
+        consent_given: bool = True,
+        alternative_mode: str = "MANUAL_REVIEW"
     ):
-        """Enrolls a student in the biometric registry with consent."""
+        """Enrolls a student in the attendance engine and (if consented) biometric registry."""
         profile = self.face_matcher.enroll_student(
             student_id=student_id,
             roll_number=roll_number,
             full_name=name,
-            consent_given=consent_given
+            consent_given=consent_given,
+            alternative_mode=alternative_mode
         )
         if consent_given and reference_face_rgb is not None:
             emb = self.embedder.extract_embedding(reference_face_rgb)
@@ -93,6 +105,22 @@ class ClassroomAIPipeline:
         self.attendance_engine.register_student(student_id, roll_number, name)
         self.timelines[student_id] = StudentObservationTimeline(student_id, roll_number, self.session_id)
 
+    def confirm_track_identity(self, track_id: int, student_id: str) -> bool:
+        """Allows a teacher to manually confirm the identity of an uncertain track."""
+        if student_id not in self.attendance_engine.trackers:
+            return False
+        self.track_to_student[track_id] = student_id
+        self.track_identity_confidence[track_id] = 1.0
+        self.uncertain_tracks.pop(track_id, None)
+        return True
+
+    def close(self):
+        """Release tracking buffers and mark pipeline closed."""
+        self._closed = True
+        self.tracker.reset()
+        self.track_to_student.clear()
+        self.track_identity_confidence.clear()
+
     def process_frame(
         self,
         frame: np.ndarray,
@@ -100,20 +128,38 @@ class ClassroomAIPipeline:
         frame_idx: int
     ) -> Dict[str, Any]:
         """
-        Processes a single frame through the complete 7-stage ML pipeline.
+        Processes a single frame through the complete ML pipeline.
 
         Returns:
             Structured telemetry and active observations.
         """
+        if self._closed:
+            raise RuntimeError("Cannot process frame: pipeline session is already closed.")
+
         start_time = time.perf_counter()
 
-        # 1. ByteTrack Student Tracking
+        # Compute actual elapsed time since previous frame (0.0 on first frame)
+        if self._last_timestamp is not None and timestamp >= self._last_timestamp:
+            frame_delta_sec = float(timestamp - self._last_timestamp)
+        else:
+            frame_delta_sec = 0.0
+        self._last_timestamp = timestamp
+
+        # 1. Single-pass YOLO11 + ByteTrack Student Tracking & Contextual Objects
         tracking_result = self.tracker.update(frame)
         active_tracks = tracking_result["active_tracks"]
 
-        # 2. Contextual Object Detections (Phones, Notebooks)
-        detection_result = self.detector.detect(frame)
-        phone_boxes = [obj["box"] for obj in detection_result["objects"] if obj["class_name"] == "cell phone"]
+        # Expire stale track -> student associations when ByteTrack prunes lost tracks
+        for pruned_id in tracking_result.get("pruned_tracks", []):
+            self.track_to_student.pop(pruned_id, None)
+            self.track_identity_confidence.pop(pruned_id, None)
+
+        # 2. Contextual Object Detections (Phones, Books) from the same YOLO pass
+        phone_boxes = [
+            obj["box"]
+            for obj in tracking_result.get("objects", [])
+            if obj.get("class_name") == "cell phone"
+        ]
 
         frame_observations = []
 
@@ -131,49 +177,77 @@ class ClassroomAIPipeline:
                 for px1, py1, px2, py2 in phone_boxes
             )
 
-            # 4. Face Recognition (ArcFace)
+            # 4. Face Recognition (ArcFace) - strictly gated
             matched_student_id = self.track_to_student.get(student.track_id)
             match_status = "UNKNOWN"
             is_verified = False
+            identity_confidence = 0.0
+            uncertainty_reason = None
 
             if not matched_student_id:
-                # Attempt cautious face verification
-                face_res = self.face_detector.detect_face_in_crop(crop)
-                if face_res is not None:
-                    emb = self.embedder.extract_embedding(face_res["face_crop"])
-                    match = self.face_matcher.match(emb)
-                    if match.matched and match.student_id:
-                        matched_student_id = match.student_id
-                        self.track_to_student[student.track_id] = matched_student_id
-                        match_status = "VERIFIED"
-                        is_verified = True
+                if not self.embedder.is_weights_verified:
+                    uncertainty_reason = "UNVERIFIED_FACE_MODEL"
+                else:
+                    face_res = self.face_detector.detect_face_in_crop(crop)
+                    # Never treat a fallback body crop as a genuine detected face
+                    if face_res is None or face_res.get("is_fallback", False):
+                        uncertainty_reason = "NO_GENUINE_FACE_DETECTED"
+                    else:
+                        emb = self.embedder.extract_embedding(face_res["face_crop"])
+                        match = self.face_matcher.match(emb)
+                        if match.matched and match.student_id:
+                            matched_student_id = match.student_id
+                            self.track_to_student[student.track_id] = matched_student_id
+                            self.track_identity_confidence[student.track_id] = match.similarity
+                            match_status = "VERIFIED"
+                            is_verified = True
+                            identity_confidence = match.similarity
+                        else:
+                            uncertainty_reason = "NO_IDENTITY_MATCH"
             else:
                 is_verified = True
                 match_status = "VERIFIED"
+                identity_confidence = self.track_identity_confidence.get(student.track_id, 0.0)
 
-            # 5. Behaviour Classification (TSM + XGBoost)
+            # 5. Behaviour Observation (MediaPipe Pose/FaceMesh + XGBoost; TSM disabled) - decoupled from attendance
             obs = self.behaviour_engine.update_student(
                 track_id=student.track_id,
                 student_crop=crop,
                 phone_nearby=phone_nearby,
-                delta_time_sec=0.033
+                delta_time_sec=frame_delta_sec
             )
 
             # 6. Physical Attendance Logging (Strict 75% Rule)
-            if matched_student_id:
+            if matched_student_id and is_verified:
                 self.attendance_engine.record_presence(
                     student_id=matched_student_id,
                     timestamp=timestamp,
-                    is_verified_identity=is_verified,
-                    confidence=student.confidence
+                    is_verified_identity=True,
+                    confidence=identity_confidence
                 )
                 if matched_student_id in self.timelines:
                     self.timelines[matched_student_id].record_activity_sample(
                         timestamp=timestamp,
                         activity=obs.primary_behaviour,
                         confidence=obs.confidence,
-                        is_observable=True
+                        is_observable=obs.is_observable
                     )
+            else:
+                # Track physical presence without assigning an unverified identity
+                track_info = self.uncertain_tracks.setdefault(
+                    student.track_id,
+                    {
+                        "track_id": student.track_id,
+                        "first_seen": timestamp,
+                        "last_seen": timestamp,
+                        "observations": 0,
+                        "reason": uncertainty_reason or "UNKNOWN",
+                    }
+                )
+                track_info["last_seen"] = timestamp
+                track_info["observations"] += 1
+                if uncertainty_reason:
+                    track_info["reason"] = uncertainty_reason
 
             frame_observations.append({
                 "track_id": student.track_id,
@@ -181,7 +255,14 @@ class ClassroomAIPipeline:
                 "box": student.box,
                 "behaviour": obs.primary_behaviour,
                 "confidence": obs.confidence,
-                "is_verified": is_verified
+                "tsm_prediction": obs.tsm_prediction,
+                "xgboost_prediction": obs.xgboost_prediction,
+                "is_observable": obs.is_observable,
+                "delta_time_sec": round(frame_delta_sec, 4),
+                "landmark_details": obs.details,
+                "is_verified": is_verified,
+                "identity_confidence": identity_confidence,
+                "match_status": match_status
             })
 
         latency_ms = (time.perf_counter() - start_time) * 1000.0

@@ -44,6 +44,7 @@ class Student(Base):
     consent = relationship("ConsentRecord", uselist=False, back_populates="student")
     seating = relationship("SeatingAssignment", back_populates="student")
     attendance_records = relationship("AttendanceRecord", back_populates="student")
+    face_embeddings = relationship("StudentFaceEmbedding", back_populates="student", cascade="all, delete-orphan")
 
 
 # 3. Classrooms Table
@@ -192,3 +193,16 @@ class AuditLog(Base):
     modified_by = Column(String(100), nullable=False)  # Teacher ID / Name
     reason = Column(Text, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow)
+
+
+# 13. Student Face Embeddings Table (Consent-Gated 512-D ArcFace Vectors)
+class StudentFaceEmbedding(Base):
+    __tablename__ = "student_face_embeddings"
+
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    student_id = Column(String(36), ForeignKey("students.id", ondelete="CASCADE"), nullable=False, index=True)
+    embedding_json = Column(Text, nullable=False)
+    model_name = Column(String(100), default="w600k_mbf.onnx", nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    student = relationship("Student", back_populates="face_embeddings")

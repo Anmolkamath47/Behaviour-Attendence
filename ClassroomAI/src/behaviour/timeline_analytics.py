@@ -118,9 +118,14 @@ class StudentObservationTimeline:
         if not self.segments:
             return []
 
+        min_sec = min(seg.start_second for seg in self.segments)
         max_sec = max(seg.end_second for seg in self.segments)
+        # Normalize Unix epoch timestamps to session-relative seconds
+        base_sec = min_sec if min_sec > 86400.0 else 0.0
+        rel_max = max(0.0, max_sec - base_sec)
+
         bucket_sec = bucket_minutes * 60.0
-        num_buckets = int(np.ceil(max_sec / bucket_sec)) or 1
+        num_buckets = int(np.ceil(rel_max / bucket_sec)) or 1
 
         buckets = []
         for b in range(num_buckets):
@@ -133,8 +138,8 @@ class StudentObservationTimeline:
 
             for seg in self.segments:
                 # Calculate overlap between segment and bucket
-                overlap_start = max(b_start, seg.start_second)
-                overlap_end = min(b_end, seg.end_second)
+                overlap_start = max(b_start, seg.start_second - base_sec)
+                overlap_end = min(b_end, seg.end_second - base_sec)
                 if overlap_end > overlap_start:
                     dur_sec = overlap_end - overlap_start
                     if seg.activity in b_data:

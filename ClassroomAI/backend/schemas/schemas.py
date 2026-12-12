@@ -45,6 +45,7 @@ class StudentResponse(BaseModel):
     email: Optional[str]
     consent_given: bool
     alternative_attendance_mode: str
+    face_enrolled: bool = False
     created_at: datetime
 
     class Config:
@@ -64,7 +65,12 @@ class ClassroomCreate(BaseModel):
     total_capacity: int = 70
 
 
+class ClassroomEnrollRequest(BaseModel):
+    student_id: str
+
+
 class SeatingAssignmentCreate(BaseModel):
+    classroom_id: Optional[str] = None
     student_id: str
     row_number: int
     bench_number: int
@@ -105,6 +111,7 @@ class AttendanceResponse(BaseModel):
     student_name: str
     total_lecture_minutes: float
     verified_presence_minutes: float
+    uncertain_minutes: float = 0.0
     presence_percentage: float
     status: str
     arrival_time: Optional[str]
@@ -114,11 +121,30 @@ class AttendanceResponse(BaseModel):
     audit_notes: Optional[str]
 
 
+class AuditLogResponse(BaseModel):
+    id: str
+    session_id: str
+    student_id: str
+    previous_status: str
+    new_status: str
+    modified_by: str
+    reason: str
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
 # Behaviour Analytics
 class BehaviourTimelineResponse(BaseModel):
     student_id: str
     roll_number: str
     student_name: str
     breakdown_minutes: Dict[str, float]
+    breakdown_percentages: Dict[str, float] = {}
     timeline_buckets: List[Dict[str, Any]]
+    total_observations: int = 0
+    observable_observations: int = 0
+    unobservable_observations: int = 0
+    model_validation_status: str = "UNVALIDATED_SYNTHETIC_XGBOOST"
     disclaimer: str

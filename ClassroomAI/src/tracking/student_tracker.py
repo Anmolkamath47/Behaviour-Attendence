@@ -66,7 +66,8 @@ class StudentTracker:
         conf_threshold: float = 0.25,
         iou_threshold: float = 0.45,
         max_occlusion_frames: int = 30,
-        device: str = "cpu"
+        device: str = "cpu",
+        track_classroom_objects: bool = False,
     ):
         """
         Initialize StudentTracker.
@@ -77,11 +78,14 @@ class StudentTracker:
             iou_threshold: NMS IoU threshold
             max_occlusion_frames: Maximum frames to preserve lost tracks before pruning
             device: 'cpu' or 'cuda'
+            track_classroom_objects: If True, also extracts cell phone (67) and book (73)
+                detections from the same YOLO forward pass.
         """
         self.conf_threshold = conf_threshold
         self.iou_threshold = iou_threshold
         self.max_occlusion_frames = max_occlusion_frames
         self.device = device
+        self.track_classroom_objects = track_classroom_objects
 
         self.model_path = self._resolve_model_path(model_path)
         logger.info(f"Loading YOLO tracking model from: {self.model_path}")
@@ -120,12 +124,14 @@ class StudentTracker:
         self.frame_index += 1
         height, width = frame.shape[:2]
 
-        # Run ByteTrack tracking (filtering person class = 0)
+        target_classes = [0, 67, 73] if self.track_classroom_objects else [0]
+
+        # Run ByteTrack tracking (single YOLO pass for person + optional classroom objects)
         results = self.model.track(
             source=frame,
             conf=self.conf_threshold,
             iou=self.iou_threshold,
-            classes=[0],
+            classes=target_classes,
             tracker="bytetrack.yaml",
             persist=True,
             device=self.device,
@@ -134,19 +140,33 @@ class StudentTracker:
 
         detected_track_ids = set()
         active_this_frame: List[TrackedStudent] = []
+        detected_objects: List[Dict[str, Any]] = []
 
         if results and len(results) > 0 and results[0].boxes is not None:
             boxes = results[0].boxes
             for box in boxes:
+                cls_id = int(box.cls[0].cpu().numpy()) if box.cls is not None else 0
+                conf = float(box.conf[0].cpu().numpy())
+                xyxy = [int(v) for v in box.xyxy[0].cpu().numpy()]
+                x1, y1 = max(0, xyxy[0]), max(0, xyxy[1])
+                x2, y2 = min(width - 1, xyxy[2]), min(height - 1, xyxy[3])
+
+                if cls_id != 0:
+                    cls_name = self.model.names.get(cls_id, f"class_{cls_id}")
+                    detected_objects.append({
+                        "box": [x1, y1, x2, y2],
+                        "confidence": round(conf, 3),
+                        "class_id": cls_id,
+                        "class_name": cls_name,
+                        "center": ((x1 + x2) // 2, (y1 + y2) // 2),
+                    })
+                    continue
+
                 # ByteTrack assigns tracking ID when available
                 if box.id is None:
                     continue
 
                 track_id = int(box.id[0].cpu().numpy())
-                conf = float(box.conf[0].cpu().numpy())
-                xyxy = [int(v) for v in box.xyxy[0].cpu().numpy()]
-                x1, y1 = max(0, xyxy[0]), max(0, xyxy[1])
-                x2, y2 = min(width - 1, xyxy[2]), min(height - 1, xyxy[3])
                 center = ((x1 + x2) // 2, (y1 + y2) // 2)
 
                 detected_track_ids.add(track_id)
@@ -195,6 +215,8 @@ class StudentTracker:
             "frame_index": self.frame_index,
             "active_tracks": [t for t in self.tracks.values() if not t.is_occluded],
             "occluded_tracks": [t for t in self.tracks.values() if t.is_occluded],
+            "pruned_tracks": pruned_tracks,
+            "objects": detected_objects,
             "total_active_students": len(active_this_frame),
             "total_lifetime_tracks": len(self.tracks),
             "inference_time_ms": round(inference_time_ms, 2)

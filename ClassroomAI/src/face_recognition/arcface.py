@@ -119,18 +119,21 @@ class ArcFaceEmbedder:
     - Native PyTorch CPU execution fallback
     """
 
-    def __init__(self, model_path: Optional[str] = None):
+    def __init__(self, model_path: Optional[str] = None, verified_weights: bool = False):
         self.project_root = Path(__file__).resolve().parent.parent.parent
-        self.onnx_path = self.project_root / "models" / "arcface" / "arcface.onnx"
+        pretrained_path = self.project_root / "models" / "arcface" / "w600k_mbf.onnx"
+        fallback_path = self.project_root / "models" / "arcface" / "arcface.onnx"
+        self.onnx_path = pretrained_path if pretrained_path.exists() else fallback_path
         self.onnx_path.parent.mkdir(parents=True, exist_ok=True)
 
         self.ort_session = None
         self.pytorch_model = None
+        self.is_pretrained_loaded = False
 
         if model_path and os.path.exists(model_path) and str(model_path).endswith(".onnx"):
             self.onnx_path = Path(model_path)
 
-        # Attempt to load or export ONNX model
+        # Attempt to load ONNX model
         if ONNX_AVAILABLE and self.onnx_path.exists():
             try:
                 opts = ort.SessionOptions()
@@ -140,12 +143,22 @@ class ArcFaceEmbedder:
                     opts,
                     providers=["CPUExecutionProvider"]
                 )
-                logger.info(f"Loaded ArcFace ONNX model: {self.onnx_path}")
+                self.is_pretrained_loaded = self.onnx_path.name == "w600k_mbf.onnx"
+                logger.info(f"Loaded ArcFace ONNX model: {self.onnx_path} (pretrained={self.is_pretrained_loaded})")
             except Exception as e:
                 logger.warning(f"Failed to load ONNX model: {e}. Falling back to PyTorch.")
 
         if self.ort_session is None:
             self._init_pytorch_and_export_onnx()
+
+        # Keep automatic identity assignment gated until verified_weights=True is explicitly enabled
+        # after genuine pretrained weights + enrollment + matching validation.
+        self.is_weights_verified = bool(verified_weights and self.is_pretrained_loaded)
+        if not self.is_weights_verified:
+            logger.warning(
+                "Automatic biometric identity assignment is gated (is_weights_verified=False) "
+                "until enrollment & matching validation is enabled."
+            )
 
     def _init_pytorch_and_export_onnx(self):
         """Initializes PyTorch ArcFace model and exports to ONNX for CPU acceleration."""

@@ -1,6 +1,9 @@
 # Python
 venv/
 **/venv/
+.venv/
+**/.venv/
+*.backup
 __pycache__/
 **/__pycache__/
 *.py[cod]
@@ -22,6 +25,12 @@ wheels/
 *.egg-info/
 .installed.cfg
 *.egg
+
+# Media
+*.mp4
+*.avi
+*.mov
+*.mkv
 
 # Database
 *.db

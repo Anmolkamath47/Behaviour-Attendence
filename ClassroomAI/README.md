@@ -1,77 +1,52 @@
-# ClassroomAI - AI-Powered Classroom Attendance and Behaviour Observation System
+# BehaviourAttendence (ClassroomAI) — Classroom Monitoring & Attendance System
 
-A real, working computer vision and machine learning application designed to observe students from a camera installed at the back of a classroom (60–70 students sitting in normal rows of benches).
-
----
-
-## 1. System Architecture
-
-1. **Object & Student Detection:** YOLO11 (`models/yolo/yolo11n.pt`, with `yolo11s` training pipeline). Detects students, phones, and notebooks.
-2. **Face Recognition:** ArcFace 512-D normalized embeddings (`models/arcface/arcface.onnx` via ONNX Runtime CPU). Enforces strict informed consent, flags uncertain identities as `UNKNOWN`, and provides non-biometric alternative attendance.
-3. **Student Tracking:** ByteTrack (`src/tracking/student_tracker.py`). Maintains temporary tracking IDs across frames, tracks observation gaps, and handles temporary occlusion.
-4. **Head Pose Estimation:** 6DRepNet continuous 3D Euler angles (`pitch`, `yaw`, `roll`) and geometric fallback.
-5. **Posture Analysis:** MediaPipe Pose & Upper-Body Geometry (`src/pose/mediapipe_analyzer.py`). Tracks shoulder tilt, torso inclination, hand-raising, and desk proximity.
-6. **Temporal Behaviour Recognition:** TSM (Temporal Shift Module, `src/behaviour/tsm_model.py`) analyzing 8-frame video sequences across 8 classroom activity classes.
-7. **Structured Behaviour Classification:** Custom-trained XGBoost (`models/xgboost/xgboost_behaviour.json`) on 12-D structured multi-modal features.
-8. **Attendance Automation (75% Rule):** `(Verified Presence Minutes / Total Lecture Minutes) * 100 >= 75% -> PRESENT`. Attendance and attentiveness are strictly decoupled.
-9. **Observation Timelines:** Individual student chronological timelines and 5-minute bucket aggregation with mandatory ethical disclaimer.
-10. **Backend API:** FastAPI with SQLAlchemy supporting PostgreSQL and local SQLite, JWT authentication, and full audit trail logging.
-11. **Teacher Dashboard:** React + TypeScript + Vite + Tailwind CSS dashboard with live attendance, manual review override modal, behaviour breakdown, and 60-70 student seating grid.
+An integrated FastAPI, SQLAlchemy, React/Vite, and Computer Vision classroom attendance and behaviour observation system built for CPU execution on Windows.
 
 ---
 
-## 2. 8 Observable Classroom Activity Classes
+## 1. Current System Architecture & Model Status
 
-1. `facing_teaching_area`
-2. `writing`
-3. `raising_hand`
-4. `using_mobile_phone`
-5. `head_down_posture`
-6. `looking_away`
-7. `head_resting_on_hand`
-8. `other_or_unknown`
-
-> **Ethical AI Guarantee:** Behaviour observations are experimental estimates of visible physical posture and hand movement. They do NOT measure cognitive focus, intelligence, interest, or comprehension. A student looking down or writing notes is never marked absent.
+1. **Student & Object Detection (`src/tracking/student_tracker.py`):** Single-pass YOLO11n (`models/yolo/yolo11n.pt`) detecting `person` (0), `cell phone` (67), and `book` (73).
+2. **Multi-Student Tracking (`src/tracking/student_tracker.py`):** ByteTrack (`bytetrack.yaml`) maintaining temporary `track_id`s across frames and pruning lost tracks after `max_occlusion_frames`.
+3. **Face Recognition (`src/face_recognition/`):** Official InsightFace `buffalo_s` (`models/arcface/w600k_mbf.onnx`) via ONNX Runtime CPU with OpenCV Haar Cascade face detection, consent enforcement (`StudentFaceEmbedding` purged on revocation), and strict gating (`is_weights_verified=False` by default until labeled recognition is validated).
+4. **Pose & Head-Pose (`src/pose/`):** MediaPipe Pose (`model_complexity=0`) upper-body landmarks and MediaPipe Face Mesh + `cv2.solvePnP` 3D Euler angles + `mouth_open_ratio` talking cue (`is_valid=False` when landmarks are unavailable).
+5. **Behaviour Observation (`src/behaviour/`):** `XGBoostBehaviourClassifier` (`models/xgboost/xgboost_behaviour.json`, trained on synthetic 12-D vectors — **unvalidated**) with untrained `TSMBehaviourClassifier` disabled by default.
+6. **Attendance Automation (75% Rule, `src/attendance/`):** `(Verified Presence Minutes / Total Lecture Minutes) * 100 >= 75.0% -> PRESENT`, strictly decoupled from behaviour observations, with teacher identity confirmation, manual override, and immutable `AuditLog`.
+7. **Backend (`backend/`):** FastAPI + SQLAlchemy (SQLite `classroom_ai.db` or PostgreSQL via `DATABASE_URL`).
+8. **Frontend (`frontend/`):** React 18 + TypeScript + Vite + Tailwind CSS + Recharts with Light/Dark theme toggle.
 
 ---
 
-## 3. Verified CPU Benchmark (Windows Laptop)
+## 2. Windows Setup & Running the Application
 
-| Scenario | Dense Classroom Count | Average Latency per Frame | Estimated CPU FPS | Feasibility Mode |
-|---|---|---|---|---|
-| Single Student | 1 student | ~110 ms | ~9.1 FPS | Real-time / Near Real-time |
-| Small Group | 5 students | ~140 ms | ~7.1 FPS | Offline Batch / Stream |
-| Half Classroom | 30 students | ~135 ms | ~7.4 FPS | Offline Batch / Stream |
-| **Full Classroom** | **65 students** | **~128 ms** | **~7.8 FPS** | **Offline Batch (Target)** |
+### Prerequisites
+- Python 3.11 (`ClassroomAI\.venv`)
+- Node.js & npm (for `ClassroomAI\frontend`)
 
----
-
-## 4. Quick Start & Execution
-
-### Activate Virtual Environment
+### 1. Start FastAPI Backend (Terminal 1)
 ```powershell
-.\venv\Scripts\Activate.ps1
+cd "d:\Behaviour Attendence\ClassroomAI"
+.\.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 ```
+- API Docs (Swagger UI): `http://127.0.0.1:8000/docs`
+- Health Check: `http://127.0.0.1:8000/health`
 
-### Run Unified Test Suite (All 26 Tests)
+### 2. Start React/Vite Frontend (Terminal 2)
 ```powershell
-python -m unittest discover -s tests -p "test_*.py"
-```
-
-### Run FastAPI Backend
-```powershell
-python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload
-# Interactive API Documentation: http://127.0.0.1:8000/docs
-```
-
-### Run Teacher Dashboard Frontend
-```powershell
-cd frontend
+cd "d:\Behaviour Attendence\ClassroomAI\frontend"
+npm install
 npm run dev
-# Dashboard UI: http://localhost:5173
+```
+- Dashboard UI: `http://localhost:5173`
+
+### 3. Run Backend & ML Test Suite
+```powershell
+cd "d:\Behaviour Attendence\ClassroomAI"
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py" -v
 ```
 
-### Run End-to-End Pipeline on Camera / Video
+### 4. Production Frontend Build
 ```powershell
-python src/classroom_pipeline.py
+cd "d:\Behaviour Attendence\ClassroomAI\frontend"
+npm run build
 ```
