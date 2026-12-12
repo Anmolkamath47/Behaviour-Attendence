@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: behaviour-attendence-api
+    runtime: docker
+    rootDir: ClassroomAI
+    dockerfilePath: ./Dockerfile
+    plan: starter
+    healthCheckPath: /health
+    envVars:
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: ALLOWED_ORIGINS
+        value: "*"
+      - key: DATABASE_URL
+        sync: false

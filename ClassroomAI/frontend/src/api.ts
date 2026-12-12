@@ -120,8 +120,11 @@ export interface StudentTimeline {
   disclaimer: string;
 }
 
+export const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
+
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
+  const fullUrl = url.startsWith('http') ? url : `${API_BASE}${url}`;
+  const res = await fetch(fullUrl, {
     headers: {
       'Content-Type': 'application/json',
       ...(options?.headers || {}),
@@ -180,7 +183,7 @@ export const api = {
   enrollStudentFace: async (studentId: string, file: File) => {
     const formData = new FormData();
     formData.append('file', file);
-    const res = await fetch(`/api/students/${encodeURIComponent(studentId)}/face-enroll`, {
+    const res = await fetch(`${API_BASE}/api/students/${encodeURIComponent(studentId)}/face-enroll`, {
       method: 'POST',
       body: formData,
     });
@@ -224,7 +227,7 @@ export const api = {
     const formData = new FormData();
     formData.append('file', file);
     const res = await fetch(
-      `/api/classrooms/sessions/${encodeURIComponent(sessionId)}/upload-video?max_frames=${maxFrames}`,
+      `${API_BASE}/api/classrooms/sessions/${encodeURIComponent(sessionId)}/upload-video?max_frames=${maxFrames}`,
       { method: 'POST', body: formData }
     );
     if (!res.ok) {

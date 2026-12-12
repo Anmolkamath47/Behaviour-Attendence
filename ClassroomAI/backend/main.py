@@ -3,6 +3,7 @@ ClassroomAI - FastAPI Application Server
 Initializes database schema, mounts API routers, configures CORS, and exposes health telemetry.
 """
 
+import os
 import sys
 from pathlib import Path
 from fastapi import FastAPI
@@ -23,11 +24,14 @@ app = FastAPI(
     version="1.0.0"
 )
 
-# CORS configuration for local React Vite development and production deployments
+# CORS configuration (set ALLOWED_ORIGINS="https://your-app.vercel.app" in production)
+_raw_origins = os.getenv("ALLOWED_ORIGINS", "*").strip()
+_cors_origins = [o.strip() for o in _raw_origins.split(",") if o.strip()] if _raw_origins != "*" else ["*"]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=_cors_origins,
+    allow_credentials=_cors_origins != ["*"],
     allow_methods=["*"],
     allow_headers=["*"],
 )
