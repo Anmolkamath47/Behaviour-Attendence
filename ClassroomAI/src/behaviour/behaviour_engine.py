@@ -56,6 +56,7 @@ class BehaviourEngine:
         track_id: int,
         student_crop: np.ndarray,
         phone_nearby: bool = False,
+        book_nearby: bool = False,
         delta_time_sec: float = 0.033
     ) -> BehaviourObservation:
         """
@@ -117,14 +118,44 @@ class BehaviourEngine:
 
         xgb_class, xgb_conf, xgb_probs = self.xgb_classifier.predict(features["vector"])
 
-        # 3. Use XGBoost (or blend if TSM explicitly enabled)
-        if tsm_probs is not None:
-            blended_probs = (self.tsm_weight * tsm_probs) + (self.xgb_weight * xgb_probs)
+        # 3. Classify using verified MediaPipe Pose + FaceMesh + YOLO object cues.
+        # Do NOT let unvalidated synthetic XGBoost override genuine landmark observations.
+        facing_up_or_forward = head_orient.is_valid and head_orient.pitch < 20.0
+        if phone_nearby:
+            primary_behaviour = "using_mobile_phone"
+            confidence = 0.85
+        elif posture.hand_raised:
+            primary_behaviour = "raising_hand"
+            confidence = max(0.75, posture.hand_raised_confidence)
+        elif (
+            head_orient.is_valid and head_orient.pitch >= 28.0 and not posture.hands_near_desk and not book_nearby
+        ) or (
+            posture.head_down and not facing_up_or_forward and not posture.hands_near_desk and not book_nearby
+        ):
+            primary_behaviour = "head_down_posture"
+            confidence = 0.82
+        elif head_orient.is_valid and head_orient.direction in ("LOOKING_LEFT", "LOOKING_RIGHT"):
+            primary_behaviour = "looking_away"
+            confidence = 0.80
+        elif (
+            posture.hands_near_desk and (book_nearby or (head_orient.is_valid and 12.0 <= head_orient.pitch < 28.0))
+        ) or (
+            book_nearby and head_orient.is_valid and 12.0 <= head_orient.pitch < 28.0
+        ):
+            primary_behaviour = "writing"
+            confidence = 0.78
+        elif posture.hands_near_face and not posture.head_down:
+            primary_behaviour = "head_resting_on_hand"
+            confidence = 0.75
+        elif head_orient.is_valid and head_orient.direction in ("FACING_FORWARD", "LOOKING_UP"):
+            primary_behaviour = "facing_teaching_area"
+            confidence = 0.85
+        elif posture.is_valid and not posture.head_down:
+            primary_behaviour = "facing_teaching_area"
+            confidence = 0.72
         else:
-            blended_probs = xgb_probs
-        top_idx = int(np.argmax(blended_probs))
-        primary_behaviour = BEHAVIOUR_CLASSES[top_idx]
-        confidence = round(float(blended_probs[top_idx]), 3)
+            primary_behaviour = "other_or_unknown"
+            confidence = 0.0
 
         # 4. Accumulate observation durations
         if track_id not in self.behaviour_durations:

@@ -31,6 +31,7 @@ wheels/
 *.avi
 *.mov
 *.mkv
+recorded_sessions/
 
 # Database
 *.db

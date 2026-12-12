@@ -87,20 +87,22 @@ class FaceDetector:
 
         rgb = cv2.cvtColor(student_crop, cv2.COLOR_BGR2RGB)
 
-        # 1. Primary: MediaPipe Face Detection + 5-point FaceMesh alignment
-        mp_res = self._mp_face.process(rgb)
+        # 1. Primary: MediaPipe Face Detection on padded crop (handles close-up webcams) + 5-point alignment
+        pad = max(16, int(min(h, w) * 0.2))
+        padded_rgb = cv2.copyMakeBorder(rgb, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=(0, 0, 0))
+        ph, pw = padded_rgb.shape[:2]
+        mp_res = self._mp_face.process(padded_rgb)
         if mp_res.detections:
             best_det = max(
                 mp_res.detections,
                 key=lambda d: d.location_data.relative_bounding_box.width * d.location_data.relative_bounding_box.height,
             )
             rbox = best_det.location_data.relative_bounding_box
-            fx = max(0, int(rbox.xmin * w))
-            fy = max(0, int(rbox.ymin * h))
-            fw = min(w - fx, int(rbox.width * w))
-            fh = min(h - fy, int(rbox.height * h))
-            if fw >= 20 and fh >= 20:
-                # Pad slightly for FaceMesh landmark accuracy, then align to 112x112
+            fx = max(0, int(rbox.xmin * pw) - pad)
+            fy = max(0, int(rbox.ymin * ph) - pad)
+            fw = min(w - fx, int(rbox.width * pw))
+            fh = min(h - fy, int(rbox.height * ph))
+            if fw >= 18 and fh >= 18:
                 pad_x, pad_y = int(fw * 0.2), int(fh * 0.2)
                 px1, py1 = max(0, fx - pad_x), max(0, fy - pad_y)
                 px2, py2 = min(w, fx + fw + pad_x), min(h, fy + fh + pad_y)
@@ -113,16 +115,26 @@ class FaceDetector:
                     "is_fallback": False,
                 }
 
+        # 1b. Direct FaceMesh on upper 65% of crop (catches close-up faces missed by BlazeFace)
+        upper_fm = rgb[:max(20, int(h * 0.65)), :]
+        aligned_direct = self._align_with_facemesh(upper_fm)
+        if aligned_direct is not None:
+            return {
+                "face_crop": aligned_direct,
+                "box": (0, 0, w, upper_fm.shape[0]),
+                "is_fallback": False,
+            }
+
         # 2. Secondary: OpenCV Haar Cascade on upper body region + 5-point alignment
         gray = cv2.cvtColor(student_crop, cv2.COLOR_BGR2GRAY)
-        upper_h = max(int(h * 0.55), min(h, 40))
+        upper_h = max(int(h * 0.60), min(h, 40))
         gray_upper = gray[:upper_h, :]
 
         faces = self.cascade.detectMultiScale(
             gray_upper,
             scaleFactor=1.1,
-            minNeighbors=4,
-            minSize=self.min_face_size
+            minNeighbors=3,
+            minSize=(20, 20)
         )
 
         if len(faces) > 0:

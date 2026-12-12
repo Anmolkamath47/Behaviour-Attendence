@@ -96,7 +96,14 @@ class HeadPoseEstimator:
 
         results = self._face_mesh.process(rgb)
         if not results.multi_face_landmarks:
-            return HeadOrientation(0.0, 0.0, 0.0, "UNKNOWN", 0.0, 0.0, False, False)
+            pad = max(12, int(min(h, w) * 0.15))
+            padded_rgb = cv2.copyMakeBorder(
+                rgb, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=(0, 0, 0)
+            )
+            results = self._face_mesh.process(padded_rgb)
+            if not results.multi_face_landmarks:
+                return HeadOrientation(0.0, 0.0, 0.0, "UNKNOWN", 0.0, 0.0, False, False)
+            h, w = padded_rgb.shape[:2]
 
         lms = results.multi_face_landmarks[0].landmark
         pnp_indices = [
@@ -136,7 +143,8 @@ class HeadPoseEstimator:
 
         rmat, _ = cv2.Rodrigues(rvec)
         angles, _, _, _, _, _ = cv2.RQDecomp3x3(rmat)
-        pitch = float(np.clip(angles[0], -60.0, 60.0))
+        # Negate angles[0] so looking down is positive (+pitch) and looking up is negative (-pitch)
+        pitch = float(np.clip(-angles[0], -60.0, 60.0))
         yaw = float(np.clip(angles[1], -75.0, 75.0))
         roll = float(np.clip(angles[2], -45.0, 45.0))
 

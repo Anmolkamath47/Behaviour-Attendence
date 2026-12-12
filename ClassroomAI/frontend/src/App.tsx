@@ -38,12 +38,13 @@ import {
   EnrolledStudent,
   LectureSession,
   ManualReviewQueue,
+  RecordedVideoItem,
   SessionBehaviourSummary,
   Student,
   StudentTimeline,
 } from './api';
 
-type TabKey = 'attendance' | 'behaviour' | 'seating' | 'consent' | 'audit';
+type TabKey = 'attendance' | 'behaviour' | 'videos' | 'seating' | 'consent' | 'audit';
 
 const BEHAVIOUR_LABELS: Record<string, { label: string; color: string }> = {
   facing_teaching_area: { label: 'Facing Teaching Area', color: 'bg-blue-500' },
@@ -74,6 +75,7 @@ export default function App() {
   const [enrolledStudents, setEnrolledStudents] = useState<EnrolledStudent[]>([]);
   const [sessions, setSessions] = useState<LectureSession[]>([]);
   const [selectedSessionId, setSelectedSessionId] = useState<string>('');
+  const [recordedVideos, setRecordedVideos] = useState<RecordedVideoItem[]>([]);
 
   const [attendance, setAttendance] = useState<AttendanceRecordItem[]>([]);
   const [reviewQueue, setReviewQueue] = useState<ManualReviewQueue | null>(null);
@@ -126,9 +128,14 @@ export default function App() {
     setLoading(true);
     setError(null);
     try {
-      const [clsList, stuList] = await Promise.all([api.listClassrooms(), api.listStudents()]);
+      const [clsList, stuList, recList] = await Promise.all([
+        api.listClassrooms(),
+        api.listStudents(),
+        api.listRecordedVideos(),
+      ]);
       setClassrooms(clsList);
       setAllStudents(stuList);
+      setRecordedVideos(recList);
       setSelectedClassroomId((prev) =>
         prev && clsList.some((c) => c.id === prev) ? prev : clsList[0]?.id || ''
       );
@@ -352,6 +359,7 @@ export default function App() {
       await api.stopSession(selectedSessionId);
       await loadClassroomData(selectedClassroomId);
       await loadSessionData(selectedSessionId);
+      api.listRecordedVideos().then(setRecordedVideos).catch(() => {});
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to stop lecture session.');
     } finally {
@@ -890,6 +898,7 @@ export default function App() {
             {[
               { key: 'attendance' as TabKey, label: 'Attendance (75% Rule)', icon: CheckCircle },
               { key: 'behaviour' as TabKey, label: 'Behaviour Analytics', icon: BarChart3 },
+              { key: 'videos' as TabKey, label: `Recorded Videos (${recordedVideos.length})`, icon: Video },
               { key: 'seating' as TabKey, label: 'Classroom & Enrollment', icon: LayoutGrid },
               { key: 'consent' as TabKey, label: 'Consent & Photos', icon: ShieldCheck },
               { key: 'audit' as TabKey, label: `Audit History (${auditLogs.length})`, icon: History },
@@ -1231,6 +1240,62 @@ export default function App() {
                 {behaviourSummary?.disclaimer ||
                   'Behaviour observations are experimental visual estimates and do not measure mental attention or cognitive focus.'}
               </div>
+            </div>
+          )}
+
+          {!loading && activeTab === 'videos' && (
+            <div className={`${CARD_CLS} p-6 space-y-4`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold">Recorded Annotated Session Videos</h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Annotated recordings from live camera and uploaded video sessions (available once a session is stopped).
+                  </p>
+                </div>
+                <button
+                  onClick={() => api.listRecordedVideos().then(setRecordedVideos).catch(() => {})}
+                  className="text-xs px-3 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  Refresh List
+                </button>
+              </div>
+
+              {recordedVideos.length === 0 ? (
+                <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/40 rounded-lg border border-dashed border-slate-200 dark:border-slate-700">
+                  No recorded session videos yet. Start a lecture, run Live Camera or Upload Video, and click <strong>Stop Lecture</strong> to finalize the recording.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {recordedVideos.map((vid) => (
+                    <div
+                      key={vid.session_id}
+                      className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 space-y-3"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="text-sm font-semibold">{vid.subject_title}</div>
+                          <div className="text-xs text-slate-500 dark:text-slate-400">
+                            {vid.classroom_name} • {vid.file_size_mb} MB
+                            {vid.start_time ? ` • ${new Date(vid.start_time).toLocaleString()}` : ''}
+                          </div>
+                        </div>
+                        <a
+                          href={`${API_BASE}${vid.video_url}?download=true`}
+                          className="text-xs bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 rounded-md font-medium whitespace-nowrap"
+                        >
+                          Download MP4
+                        </a>
+                      </div>
+                      <video
+                        controls
+                        preload="metadata"
+                        src={`${API_BASE}${vid.video_url}`}
+                        className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-black max-h-64"
+                      />
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 

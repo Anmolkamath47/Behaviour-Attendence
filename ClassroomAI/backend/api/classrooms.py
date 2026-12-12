@@ -10,6 +10,7 @@ from datetime import datetime
 import cv2
 import numpy as np
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from ..database.connection import SessionLocal, get_db
@@ -20,7 +21,7 @@ from ..schemas.schemas import (
     SessionResponse,
     SessionStart,
 )
-from ..services.session_manager import session_manager
+from ..services.session_manager import RECORDED_SESSIONS_DIR, session_manager
 
 router = APIRouter(prefix="/classrooms", tags=["Classrooms"])
 
@@ -237,6 +238,57 @@ async def upload_and_process_video(
     finally:
         if os.path.exists(tmp.name):
             os.remove(tmp.name)
+
+
+@router.get("/recorded-videos")
+def list_recorded_videos(db: Session = Depends(get_db)):
+    """List all finalized annotated session videos on disk."""
+    items = []
+    if RECORDED_SESSIONS_DIR.exists():
+        for video_file in sorted(RECORDED_SESSIONS_DIR.glob("*.mp4"), key=lambda p: p.stat().st_mtime, reverse=True):
+            sess_id = video_file.stem
+            session = db.query(LectureSession).filter(LectureSession.id == sess_id).first()
+            classroom = (
+                db.query(Classroom).filter(Classroom.id == session.classroom_id).first()
+                if session
+                else None
+            )
+            items.append({
+                "session_id": sess_id,
+                "classroom_id": session.classroom_id if session else None,
+                "classroom_name": classroom.name if classroom else "Unknown",
+                "subject_title": session.subject_title if session else sess_id,
+                "status": session.status if session else "COMPLETED",
+                "start_time": session.start_time.isoformat() if session and session.start_time else None,
+                "file_size_mb": round(video_file.stat().st_size / (1024 * 1024), 2),
+                "video_url": f"/api/classrooms/sessions/{sess_id}/recorded-video",
+            })
+    return items
+
+
+@router.get("/sessions/{session_id}/recorded-video")
+def get_recorded_video(session_id: str, download: bool = False, db: Session = Depends(get_db)):
+    """Stream or download the annotated recorded video for a completed lecture session."""
+    ctx = session_manager.get_context(session_id)
+    if ctx is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="Session is still ACTIVE. Stop the lecture first to finalize the recorded video.",
+        )
+
+    video_path = RECORDED_SESSIONS_DIR / f"{session_id}.mp4"
+    if not video_path.exists():
+        raise HTTPException(status_code=404, detail="No recorded video found for this session.")
+
+    headers = {}
+    if download:
+        headers["Content-Disposition"] = f'attachment; filename="annotated_{session_id}.mp4"'
+
+    return FileResponse(
+        path=str(video_path),
+        media_type="video/mp4",
+        headers=headers,
+    )
 
 
 @router.post("/sessions/{session_id}/stop")

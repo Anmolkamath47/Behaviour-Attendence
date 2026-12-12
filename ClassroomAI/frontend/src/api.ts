@@ -120,6 +120,17 @@ export interface StudentTimeline {
   disclaimer: string;
 }
 
+export interface RecordedVideoItem {
+  session_id: string;
+  classroom_id: string | null;
+  classroom_name: string;
+  subject_title: string;
+  status: string;
+  start_time: string | null;
+  file_size_mb: number;
+  video_url: string;
+}
+
 export const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
 
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
@@ -204,6 +215,7 @@ export const api = {
     request<LectureSession[]>(
       classroomId ? `/api/classrooms/sessions?classroom_id=${encodeURIComponent(classroomId)}` : '/api/classrooms/sessions'
     ),
+  listRecordedVideos: () => request<RecordedVideoItem[]>('/api/classrooms/recorded-videos'),
   startSession: (payload: { classroom_id: string; subject_title: string; duration_minutes: number }) =>
     request<LectureSession>('/api/classrooms/sessions/start', {
       method: 'POST',

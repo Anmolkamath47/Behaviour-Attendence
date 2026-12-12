@@ -39,6 +39,7 @@ class PostureFeatures:
     hand_raised_confidence: float
     hands_near_desk: bool         # Wrists positioned near or below hip/desk level
     hands_near_face: bool         # Wrist positioned near nose/ear region
+    head_down: bool = False       # Nose dropped to/near shoulder line (sleeping/head down)
     is_valid: bool = True
 
 
@@ -127,6 +128,10 @@ class PostureAnalyzer:
         hand_raised_conf = 0.0
         hands_near_desk = False
         hands_near_face = False
+        # Head down: nose drops genuinely close to or below the shoulder line
+        head_down = bool(
+            self._is_visible(nose) and nose.y >= (shoulder_mid_y - 0.05 * shoulder_width)
+        )
 
         visible_wrists = [w for w in (l_wr, r_wr) if self._is_visible(w)]
         for wr in visible_wrists:
@@ -135,8 +140,8 @@ class PostureAnalyzer:
                 hand_raised = True
                 hand_raised_conf = max(hand_raised_conf, round(float(np.clip(wr.visibility, 0.0, 1.0)), 3))
 
-            # Hands near desk: wrist below shoulder line by >= 0.45 * shoulder_width
-            if wr.y > (shoulder_mid_y + 0.45 * shoulder_width):
+            # Hands near desk: wrist below shoulder line and head is NOT slumped down
+            if not head_down and wr.y > (shoulder_mid_y + 0.35 * shoulder_width):
                 hands_near_desk = True
 
             # Hands near face: wrist close to visible nose or ears
@@ -153,5 +158,6 @@ class PostureAnalyzer:
             hand_raised_confidence=hand_raised_conf,
             hands_near_desk=hands_near_desk,
             hands_near_face=hands_near_face,
+            head_down=head_down,
             is_valid=True,
         )

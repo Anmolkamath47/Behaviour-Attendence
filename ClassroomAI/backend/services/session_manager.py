@@ -10,7 +10,8 @@ import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -31,6 +32,47 @@ from src.classroom_pipeline import ClassroomAIPipeline
 
 logger = logging.getLogger("ClassroomAI.SessionManager")
 
+RECORDED_SESSIONS_DIR = Path(__file__).resolve().parent.parent.parent / "recorded_sessions"
+RECORDED_SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _annotate_session_frame(frame: np.ndarray, result: Dict[str, Any]) -> np.ndarray:
+    """Draw student bounding boxes, identity labels, behaviour tags, and session telemetry."""
+    annotated = frame.copy()
+    for obs in result.get("observations", []):
+        x1, y1, x2, y2 = obs["box"]
+        is_verified = bool(obs.get("is_verified"))
+        color = (16, 185, 129) if is_verified else (0, 165, 255)  # Emerald or Amber in BGR
+        cv2.rectangle(annotated, (x1, y1), (x2, y2), color, 2, cv2.LINE_AA)
+
+        name = obs.get("student_name") if is_verified else None
+        ident_text = name or ("VERIFIED" if is_verified else "UNCERTAIN")
+        beh = obs.get("behaviour", "other_or_unknown")
+        conf = int(round(float(obs.get("confidence", 0.0)) * 100))
+        label = f"#{obs['track_id']} {ident_text} | {beh} ({conf}%)"
+
+        (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 2)
+        ly = max(th + 8, y1)
+        cv2.rectangle(annotated, (x1, ly - th - 8), (x1 + tw + 8, ly), color, -1)
+        cv2.putText(
+            annotated,
+            label,
+            (x1 + 4, ly - 4),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.55,
+            (255, 255, 255),
+            2,
+            cv2.LINE_AA,
+        )
+
+    header = (
+        f"Frame {result.get('frame_idx', 0)} | Active: {result.get('active_students', 0)} | "
+        f"Latency: {result.get('latency_ms', 0.0):.1f}ms"
+    )
+    cv2.rectangle(annotated, (0, 0), (annotated.shape[1], 34), (24, 24, 27), -1)
+    cv2.putText(annotated, header, (12, 23), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2, cv2.LINE_AA)
+    return annotated
+
 
 @dataclass
 class ActiveSessionContext:
@@ -44,6 +86,9 @@ class ActiveSessionContext:
     frame_idx: int = 0
     video_error: Optional[str] = None
     is_processing_video: bool = False
+    video_writer: Optional[cv2.VideoWriter] = None
+    recorded_video_path: Optional[Path] = None
+    recorded_frame_size: Optional[Tuple[int, int]] = None
 
 
 class SessionManager:
@@ -165,6 +210,29 @@ class SessionManager:
                 raise RuntimeError(f"Session {session_id} is stopping or completed.")
             ctx.frame_idx += 1
             result = ctx.pipeline.process_frame(frame, timestamp=timestamp, frame_idx=ctx.frame_idx)
+
+            # Record annotated frame to session video (.mp4)
+            annotated = _annotate_session_frame(frame, result)
+            h, w = annotated.shape[:2]
+            if ctx.video_writer is None and w > 0 and h > 0:
+                out_path = RECORDED_SESSIONS_DIR / f"{session_id}.mp4"
+                writer = cv2.VideoWriter(
+                    str(out_path),
+                    cv2.VideoWriter_fourcc(*"mp4v"),
+                    5.0,
+                    (w, h),
+                )
+                if writer.isOpened():
+                    ctx.video_writer = writer
+                    ctx.recorded_video_path = out_path
+                    ctx.recorded_frame_size = (w, h)
+                else:
+                    writer.release()
+
+            if ctx.video_writer is not None and ctx.recorded_frame_size is not None:
+                if (w, h) != ctx.recorded_frame_size:
+                    annotated = cv2.resize(annotated, ctx.recorded_frame_size)
+                ctx.video_writer.write(annotated)
 
         sec_bin = int(timestamp)
         for obs in result["observations"]:
@@ -317,6 +385,10 @@ class SessionManager:
                             )
                         )
                     persisted_count += 1
+
+                if ctx.video_writer is not None:
+                    ctx.video_writer.release()
+                    ctx.video_writer = None
 
                 ctx.pipeline.close()
 

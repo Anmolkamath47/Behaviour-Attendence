@@ -65,7 +65,7 @@ class ClassroomAIPipeline:
         self.detector = self.tracker  # Single shared YOLO model instance
         self.face_detector = FaceDetector()
         self.embedder = ArcFaceEmbedder()
-        self.face_matcher = FaceMatcher(similarity_threshold=0.45)
+        self.face_matcher = FaceMatcher(similarity_threshold=0.40)
         self.behaviour_engine = BehaviourEngine()
         self.attendance_engine = AttendanceEngine(session_id, lecture_duration_minutes)
 
@@ -160,6 +160,11 @@ class ClassroomAIPipeline:
             for obj in tracking_result.get("objects", [])
             if obj.get("class_name") == "cell phone" and obj.get("confidence", 0.0) >= 0.45
         ]
+        book_boxes = [
+            obj["box"]
+            for obj in tracking_result.get("objects", [])
+            if obj.get("class_name") == "book" and obj.get("confidence", 0.0) >= 0.35
+        ]
 
         frame_observations = []
 
@@ -170,10 +175,14 @@ class ClassroomAIPipeline:
             if crop.size == 0:
                 continue
 
-            # Check if phone overlaps or is inside this student's bounding box
+            # Check if phone or book overlaps this student's bounding box
             phone_nearby = any(
                 x1 <= ((px1 + px2) // 2) <= x2 and y1 <= ((py1 + py2) // 2) <= y2
                 for px1, py1, px2, py2 in phone_boxes
+            )
+            book_nearby = any(
+                x1 <= ((bx1 + bx2) // 2) <= x2 and y1 <= ((by1 + by2) // 2) <= y2
+                for bx1, by1, bx2, by2 in book_boxes
             )
 
             # 4. Face Recognition (ArcFace) - strictly gated
@@ -219,6 +228,7 @@ class ClassroomAIPipeline:
                 track_id=student.track_id,
                 student_crop=crop,
                 phone_nearby=phone_nearby,
+                book_nearby=book_nearby,
                 delta_time_sec=frame_delta_sec
             )
 
