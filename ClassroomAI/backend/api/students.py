@@ -150,6 +150,8 @@ async def enroll_student_face(
         )
 
     embedding = embedder.extract_embedding(face_res["face_crop"])
+    # Replace previous embeddings so averaged centroid stays aligned with current detector
+    db.query(StudentFaceEmbedding).filter(StudentFaceEmbedding.student_id == student_id).delete()
     emb_record = StudentFaceEmbedding(
         student_id=student_id,
         embedding_json=json.dumps([round(float(x), 6) for x in embedding]),

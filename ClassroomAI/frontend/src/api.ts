@@ -242,6 +242,41 @@ export const api = {
     }
     return res.json() as Promise<{ session_id: string; frames_processed: number }>;
   },
+  processSessionFrame: async (sessionId: string, frameBlob: Blob, timestamp?: number) => {
+    const formData = new FormData();
+    formData.append('file', frameBlob, 'frame.jpg');
+    const tsParam = timestamp !== undefined ? `?timestamp=${timestamp}` : '';
+    const res = await fetch(
+      `${API_BASE}/api/classrooms/sessions/${encodeURIComponent(sessionId)}/process-frame${tsParam}`,
+      { method: 'POST', body: formData }
+    );
+    if (!res.ok) {
+      let detail = `Frame processing failed (${res.status})`;
+      try {
+        const data = await res.json();
+        if (data?.detail) detail = typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail);
+      } catch {
+        // ignore
+      }
+      throw new Error(detail);
+    }
+    return res.json() as Promise<{
+      frame_idx: number;
+      timestamp: number;
+      latency_ms: number;
+      active_students: number;
+      observations: Array<{
+        track_id: number;
+        student_id: string | null;
+        student_name?: string | null;
+        box: [number, number, number, number];
+        behaviour: string;
+        confidence: number;
+        is_verified: boolean;
+        match_status: string;
+      }>;
+    }>;
+  },
 
   getSessionAttendance: (sessionId: string) =>
     request<AttendanceRecordItem[]>(`/api/attendance/session/${sessionId}`),

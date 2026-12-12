@@ -50,7 +50,7 @@ class HeadPoseEstimator:
 
     def __init__(
         self,
-        pitch_down_threshold: float = 15.0,
+        pitch_down_threshold: float = 28.0,
         yaw_turn_threshold: float = 25.0,
         mouth_open_threshold: float = 0.25,
         min_detection_confidence: float = 0.4,
@@ -66,14 +66,14 @@ class HeadPoseEstimator:
             min_detection_confidence=min_detection_confidence,
         )
 
-        # Generic 3D facial landmark model points (mm, standard anthropometric reference)
+        # Camera-aligned 3D facial landmark model points (+X right in image, +Y down, +Z behind nose)
         self.model_points_3d = np.array([
-            (0.0, 0.0, 0.0),           # Nose tip
-            (0.0, -330.0, -65.0),      # Chin
-            (-225.0, 170.0, -135.0),   # Left eye outer corner
-            (225.0, 170.0, -135.0),    # Right eye outer corner
-            (-150.0, -150.0, -125.0),  # Left mouth corner
-            (150.0, -150.0, -125.0),   # Right mouth corner
+            (0.0, 0.0, 0.0),          # Nose tip (1)
+            (0.0, 330.0, 65.0),       # Chin (152)
+            (225.0, -170.0, 135.0),   # Left eye outer corner (263, +X right in image)
+            (-225.0, -170.0, 135.0),  # Right eye outer corner (33, -X left in image)
+            (150.0, 150.0, 125.0),    # Left mouth corner (287)
+            (-150.0, 150.0, 125.0),   # Right mouth corner (57)
         ], dtype=np.float64)
 
     def estimate_from_crop(self, face_or_student_crop: np.ndarray) -> HeadOrientation:

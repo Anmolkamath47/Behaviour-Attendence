@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Users,
   CheckCircle,
@@ -18,6 +18,8 @@ import {
   Moon,
   Video,
   Upload,
+  Camera,
+  CameraOff,
 } from 'lucide-react';
 import {
   BarChart,
@@ -106,6 +108,16 @@ export default function App() {
   const [newRollNumber, setNewRollNumber] = useState('');
   const [newStudentName, setNewStudentName] = useState('');
   const [newStudentConsent, setNewStudentConsent] = useState(true);
+  const [newStudentPhoto, setNewStudentPhoto] = useState<File | null>(null);
+
+  // Live browser webcam state
+  const [liveCamActive, setLiveCamActive] = useState(false);
+  const [liveCamStats, setLiveCamStats] = useState<string | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const captureCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const camActiveRef = useRef(false);
 
   const selectedClassroom = classrooms.find((c) => c.id === selectedClassroomId) || null;
   const selectedSession = sessions.find((s) => s.id === selectedSessionId) || null;
@@ -228,8 +240,112 @@ export default function App() {
     }
   };
 
+  const stopLiveCamera = useCallback(() => {
+    camActiveRef.current = false;
+    setLiveCamActive(false);
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => stopLiveCamera();
+  }, [stopLiveCamera]);
+
+  const startLiveCamera = async () => {
+    if (!selectedSessionId) return;
+    setError(null);
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setError('Browser camera API (getUserMedia) is unavailable. Open on localhost or HTTPS.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false,
+      });
+      streamRef.current = stream;
+      camActiveRef.current = true;
+      setLiveCamActive(true);
+      setLiveCamStats('Camera opened. Analyzing frames...');
+
+      // Wait a tick for video element to mount, then attach stream and start capture loop
+      setTimeout(() => {
+        if (!videoRef.current) return;
+        videoRef.current.srcObject = stream;
+        videoRef.current.play().catch(() => {});
+
+        const runLoop = async () => {
+          if (!camActiveRef.current || !videoRef.current) return;
+          const video = videoRef.current;
+          if (video.readyState >= 2 && video.videoWidth > 0) {
+            if (!captureCanvasRef.current) {
+              captureCanvasRef.current = document.createElement('canvas');
+            }
+            const capCanvas = captureCanvasRef.current;
+            capCanvas.width = video.videoWidth;
+            capCanvas.height = video.videoHeight;
+            const capCtx = capCanvas.getContext('2d');
+            if (capCtx) {
+              capCtx.drawImage(video, 0, 0, capCanvas.width, capCanvas.height);
+              const blob = await new Promise<Blob | null>((resolve) =>
+                capCanvas.toBlob((b) => resolve(b), 'image/jpeg', 0.8)
+              );
+              if (blob && camActiveRef.current) {
+                try {
+                  const res = await api.processSessionFrame(selectedSessionId, blob, Date.now() / 1000);
+                  setLiveCamStats(
+                    `Detected: ${res.active_students} | Verified: ${
+                      res.observations.filter((o) => o.is_verified).length
+                    } | Latency: ${res.latency_ms}ms`
+                  );
+                  const ov = overlayCanvasRef.current;
+                  if (ov) {
+                    ov.width = video.videoWidth;
+                    ov.height = video.videoHeight;
+                    const octx = ov.getContext('2d');
+                    if (octx) {
+                      octx.clearRect(0, 0, ov.width, ov.height);
+                      for (const obs of res.observations) {
+                        const [x1, y1, x2, y2] = obs.box;
+                        octx.strokeStyle = obs.is_verified ? '#10b981' : '#f59e0b';
+                        octx.lineWidth = 3;
+                        octx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+                        const nameOrStatus = obs.is_verified ? (obs.student_name || 'VERIFIED') : 'UNCERTAIN';
+                        const label = `#${obs.track_id} ${nameOrStatus} • ${obs.behaviour}`;
+                        octx.fillStyle = obs.is_verified ? '#10b981' : '#f59e0b';
+                        octx.font = 'bold 14px sans-serif';
+                        octx.fillText(label, x1, Math.max(18, y1 - 6));
+                      }
+                    }
+                  }
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : 'Frame analysis error');
+                  stopLiveCamera();
+                  return;
+                }
+              }
+            }
+          }
+          if (camActiveRef.current) {
+            setTimeout(runLoop, 600);
+          }
+        };
+        setTimeout(runLoop, 400);
+      }, 50);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not access webcam. Please allow camera permission.');
+      stopLiveCamera();
+    }
+  };
+
   const handleStopLecture = async () => {
     if (!selectedSessionId) return;
+    stopLiveCamera();
     setActionLoading(true);
     setError(null);
     try {
@@ -316,8 +432,12 @@ export default function App() {
       if (selectedClassroomId) {
         await api.enrollStudentInClassroom(selectedClassroomId, created.id);
       }
+      if (newStudentConsent && newStudentPhoto) {
+        await api.enrollStudentFace(created.id, newStudentPhoto);
+      }
       setNewRollNumber('');
       setNewStudentName('');
+      setNewStudentPhoto(null);
       await loadBaseData();
       if (selectedClassroomId) await loadClassroomData(selectedClassroomId);
     } catch (err) {
@@ -638,56 +758,81 @@ export default function App() {
           </div>
 
           {selectedSession?.status === 'ACTIVE' && (
-            <div className={`${CARD_CLS} p-4 flex flex-wrap items-end gap-3`}>
-              <div className="flex-1 min-w-[220px]">
-                <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                  Video File Path or Camera Index (optional)
-                </label>
-                <input
-                  type="text"
-                  value={videoSourcePath}
-                  onChange={(e) => setVideoSourcePath(e.target.value)}
-                  placeholder={selectedClassroom?.camera_source || '0 or D:\\path\\to\\classroom.mp4'}
-                  className={INPUT_CLS}
-                />
-              </div>
-              <div className="w-24">
-                <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                  Max Frames
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  value={videoMaxFrames}
-                  onChange={(e) => setVideoMaxFrames(Number(e.target.value))}
-                  className={INPUT_CLS}
-                />
-              </div>
-              <button
-                disabled={actionLoading}
-                onClick={handleProcessVideoSource}
-                className="inline-flex items-center space-x-1.5 text-xs bg-indigo-600 hover:bg-indigo-700 text-white px-3.5 py-2 rounded-lg font-medium disabled:opacity-50"
-              >
-                <Video className="w-3.5 h-3.5" />
-                <span>Process Source</span>
-              </button>
-              <label className="cursor-pointer inline-flex items-center space-x-1.5 text-xs bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 px-3.5 py-2 rounded-lg font-medium border border-slate-200 dark:border-slate-700">
-                <Upload className="w-3.5 h-3.5" />
-                <span>Upload Video</span>
-                <input
-                  type="file"
-                  accept="video/*"
-                  className="hidden"
+            <div className={`${CARD_CLS} p-4 space-y-4`}>
+              <div className="flex flex-wrap items-end gap-3">
+                <button
+                  type="button"
+                  onClick={liveCamActive ? stopLiveCamera : startLiveCamera}
+                  className={`inline-flex items-center space-x-1.5 text-xs px-3.5 py-2 rounded-lg font-medium text-white transition ${
+                    liveCamActive ? 'bg-rose-600 hover:bg-rose-700' : 'bg-emerald-600 hover:bg-emerald-700'
+                  }`}
+                >
+                  {liveCamActive ? <CameraOff className="w-3.5 h-3.5" /> : <Camera className="w-3.5 h-3.5" />}
+                  <span>{liveCamActive ? 'Stop Live Camera' : 'Open Live Camera'}</span>
+                </button>
+                <div className="flex-1 min-w-[200px]">
+                  <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                    Or Video File Path / Camera Index
+                  </label>
+                  <input
+                    type="text"
+                    value={videoSourcePath}
+                    onChange={(e) => setVideoSourcePath(e.target.value)}
+                    placeholder={selectedClassroom?.camera_source || '0 or D:\\path\\to\\classroom.mp4'}
+                    className={INPUT_CLS}
+                  />
+                </div>
+                <div className="w-24">
+                  <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                    Max Frames
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={videoMaxFrames}
+                    onChange={(e) => setVideoMaxFrames(Number(e.target.value))}
+                    className={INPUT_CLS}
+                  />
+                </div>
+                <button
                   disabled={actionLoading}
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    e.target.value = '';
-                    handleUploadVideo(f);
-                  }}
-                />
-              </label>
+                  onClick={handleProcessVideoSource}
+                  className="inline-flex items-center space-x-1.5 text-xs bg-indigo-600 hover:bg-indigo-700 text-white px-3.5 py-2 rounded-lg font-medium disabled:opacity-50"
+                >
+                  <Video className="w-3.5 h-3.5" />
+                  <span>Process Source</span>
+                </button>
+                <label className="cursor-pointer inline-flex items-center space-x-1.5 text-xs bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 px-3.5 py-2 rounded-lg font-medium border border-slate-200 dark:border-slate-700">
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Upload Video</span>
+                  <input
+                    type="file"
+                    accept="video/*"
+                    className="hidden"
+                    disabled={actionLoading}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = '';
+                      handleUploadVideo(f);
+                    }}
+                  />
+                </label>
+              </div>
+
+              {liveCamActive && (
+                <div className="space-y-2">
+                  <div className="relative w-full max-w-2xl rounded-lg overflow-hidden border border-slate-300 dark:border-slate-700 bg-black">
+                    <video ref={videoRef} autoPlay playsInline muted className="w-full h-auto block" />
+                    <canvas ref={overlayCanvasRef} className="absolute inset-0 w-full h-full pointer-events-none" />
+                  </div>
+                  {liveCamStats && (
+                    <div className="text-xs font-mono text-emerald-700 dark:text-emerald-400">{liveCamStats}</div>
+                  )}
+                </div>
+              )}
+
               {videoStatusMsg && (
-                <div className="w-full text-xs text-emerald-700 dark:text-emerald-400 font-medium">
+                <div className="text-xs text-emerald-700 dark:text-emerald-400 font-medium">
                   {videoStatusMsg}
                 </div>
               )}
@@ -819,7 +964,7 @@ export default function App() {
                 <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800">
                   <h2 className="text-sm font-semibold">Verified Presence Records</h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    75% verified physical presence rule (decoupled from behaviour)
+                    Percentage = (Attentive score / Total observations) &times; 100 (&ge; 75% = PRESENT)
                   </p>
                 </div>
 
@@ -1144,6 +1289,19 @@ export default function App() {
                     />
                     <span>Biometric consent granted</span>
                   </label>
+                  {newStudentConsent && (
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                        Student Reference Photo (for Face Recognition)
+                      </label>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={(e) => setNewStudentPhoto(e.target.files?.[0] || null)}
+                        className="text-xs text-slate-600 dark:text-slate-300"
+                      />
+                    </div>
+                  )}
                   <button
                     disabled={!newRollNumber.trim() || !newStudentName.trim() || actionLoading}
                     onClick={handleCreateAndEnrollStudent}

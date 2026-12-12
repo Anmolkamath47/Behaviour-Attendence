@@ -23,6 +23,7 @@ from .presence_tracker import StudentPresenceTracker
 logger = logging.getLogger("ClassroomAI.AttendanceEngine")
 
 ATTENDANCE_THRESHOLD_PERCENT = 75.0
+ATTENTIVE_BEHAVIOURS = {"facing_teaching_area", "writing", "raising_hand"}
 
 
 class AttendanceStatus(str, Enum):
@@ -72,6 +73,8 @@ class AttendanceEngine:
         self.total_lecture_minutes = max(1.0, lecture_duration_minutes)
         self.trackers: Dict[str, StudentPresenceTracker] = {}
         self.student_names: Dict[str, str] = {}
+        self.attentive_counts: Dict[str, int] = {}
+        self.total_observation_counts: Dict[str, int] = {}
         self.audit_log: List[AuditLogEntry] = []
         self.finalized_records: Dict[str, AttendanceRecord] = {}
 
@@ -80,6 +83,21 @@ class AttendanceEngine:
         if student_id not in self.trackers:
             self.trackers[student_id] = StudentPresenceTracker(student_id, roll_number)
             self.student_names[student_id] = name
+            self.attentive_counts[student_id] = 0
+            self.total_observation_counts[student_id] = 0
+
+    def record_behaviour_observation(
+        self,
+        student_id: str,
+        behaviour: str,
+        is_observable: bool = True,
+    ):
+        """Record an observation for attention-based percentage: (Attentive / Total) * 100."""
+        if student_id not in self.trackers or not is_observable:
+            return
+        self.total_observation_counts[student_id] = self.total_observation_counts.get(student_id, 0) + 1
+        if behaviour in ATTENTIVE_BEHAVIOURS:
+            self.attentive_counts[student_id] = self.attentive_counts.get(student_id, 0) + 1
 
     def record_presence(
         self,
@@ -126,10 +144,17 @@ class AttendanceEngine:
 
         verified_min = round(tracker.verified_minutes, 2)
         uncertain_min = round(tracker.uncertain_minutes, 2)
-        presence_pct = round((verified_min / self.total_lecture_minutes) * 100.0, 1)
+        att_cnt = self.attentive_counts.get(student_id, 0)
+        tot_obs = self.total_observation_counts.get(student_id, 0)
+
+        if tot_obs > 0:
+            # (Attentive score / total no of observations) * 100 irrespective of class minutes
+            presence_pct = round((att_cnt / tot_obs) * 100.0, 1)
+        else:
+            presence_pct = round((verified_min / self.total_lecture_minutes) * 100.0, 1)
 
         # Decision logic
-        if uncertain_min > (self.total_lecture_minutes * 0.25):
+        if tot_obs == 0 and uncertain_min > (self.total_lecture_minutes * 0.25):
             # If camera observations were uncertain for > 25% of the class
             status = AttendanceStatus.NEEDS_MANUAL_REVIEW
             review_required = True
@@ -137,11 +162,19 @@ class AttendanceEngine:
         elif presence_pct >= ATTENDANCE_THRESHOLD_PERCENT:
             status = AttendanceStatus.PRESENT
             review_required = False
-            notes = f"Verified presence {presence_pct}% meets >= {ATTENDANCE_THRESHOLD_PERCENT}% threshold."
+            notes = (
+                f"Attentive score {att_cnt}/{tot_obs} ({presence_pct}%) >= {ATTENDANCE_THRESHOLD_PERCENT}%."
+                if tot_obs > 0
+                else f"Verified presence {presence_pct}% meets >= {ATTENDANCE_THRESHOLD_PERCENT}% threshold."
+            )
         else:
             status = AttendanceStatus.BELOW_REQUIRED
             review_required = False
-            notes = f"Verified presence {presence_pct}% is below required {ATTENDANCE_THRESHOLD_PERCENT}%."
+            notes = (
+                f"Attentive score {att_cnt}/{tot_obs} ({presence_pct}%) < {ATTENDANCE_THRESHOLD_PERCENT}%."
+                if tot_obs > 0
+                else f"Verified presence {presence_pct}% is below required {ATTENDANCE_THRESHOLD_PERCENT}%."
+            )
 
         record = AttendanceRecord(
             session_id=self.session_id,

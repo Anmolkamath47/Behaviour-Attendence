@@ -1,51 +1,121 @@
 """
-ClassroomAI - Face Detection & Alignment Module
-Locates faces inside detected student bounding boxes or full frames and normalizes them for ArcFace.
+ClassroomAI - Face Detection & 5-Point Alignment Module
+Locates faces inside detected student bounding boxes or full frames and aligns them
+to the canonical 112x112 ArcFace 5-point template for InsightFace recognition.
 """
 
 import logging
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 import cv2
+import mediapipe as mp
 import numpy as np
 
 logger = logging.getLogger("ClassroomAI.FaceDetection")
 
+# Standard InsightFace 112x112 5-point reference template
+_ARCFACE_DST = np.array([
+    [38.2946, 51.6963],  # Viewer-left eye
+    [73.5318, 51.5014],  # Viewer-right eye
+    [56.0252, 71.7366],  # Nose tip
+    [41.5493, 92.3655],  # Viewer-left mouth corner
+    [70.7299, 92.2041],  # Viewer-right mouth corner
+], dtype=np.float32)
+
 
 class FaceDetector:
     """
-    Detects faces within student bounding boxes or entire frames.
-    Extracts and resizes 112x112 crops normalized for ArcFace feature extraction.
+    Detects faces within student bounding boxes or entire frames and produces
+    5-point affine-aligned 112x112 RGB crops for ArcFace feature extraction.
     """
 
-    def __init__(self, min_face_size: Tuple[int, int] = (30, 30)):
+    def __init__(self, min_face_size: Tuple[int, int] = (30, 30), min_detection_confidence: float = 0.4):
         self.min_face_size = min_face_size
+        self._mp_face = mp.solutions.face_detection.FaceDetection(
+            model_selection=0,
+            min_detection_confidence=min_detection_confidence,
+        )
+        self._face_mesh = mp.solutions.face_mesh.FaceMesh(
+            static_image_mode=True,
+            max_num_faces=1,
+            refine_landmarks=False,
+            min_detection_confidence=0.35,
+        )
         cascade_path = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
         self.cascade = cv2.CascadeClassifier(cascade_path)
         if self.cascade.empty():
             logger.error("Failed to load OpenCV face Haar Cascade.")
         else:
-            logger.info("FaceDetector initialized with Haar Cascade.")
+            logger.info("FaceDetector initialized with MediaPipe FaceMesh 5-point alignment + Haar Cascade.")
+
+    def _align_with_facemesh(self, rgb: np.ndarray) -> Optional[np.ndarray]:
+        """Return 5-point affine-aligned 112x112 RGB face crop if landmarks are found."""
+        h, w = rgb.shape[:2]
+        if h < 20 or w < 20:
+            return None
+        res = self._face_mesh.process(rgb)
+        if not res.multi_face_landmarks:
+            return None
+        lms = res.multi_face_landmarks[0].landmark
+        # 33=viewer-left eye outer, 263=viewer-right eye outer, 1=nose, 61=viewer-left mouth, 291=viewer-right mouth
+        src = np.array([
+            [lms[33].x * w, lms[33].y * h],
+            [lms[263].x * w, lms[263].y * h],
+            [lms[1].x * w, lms[1].y * h],
+            [lms[61].x * w, lms[61].y * h],
+            [lms[291].x * w, lms[291].y * h],
+        ], dtype=np.float32)
+        M, _ = cv2.estimateAffinePartial2D(src, _ARCFACE_DST, method=cv2.LMEDS)
+        if M is None:
+            return None
+        return cv2.warpAffine(rgb, M, (112, 112), borderValue=0.0)
 
     def detect_face_in_crop(
         self,
         student_crop: np.ndarray
     ) -> Optional[Dict[str, Any]]:
         """
-        Locates the primary face within a student body crop.
-        Falls back to the upper region of the student bounding box if face detector misses
-        due to non-frontal pose (common in classroom rear cameras).
-
+        Locates and aligns the primary face within a student body crop or full photo.
         Returns:
-            Dict containing 'face_crop' (112x112 RGB), 'box_in_crop' (x, y, w, h), and 'is_fallback' (bool).
+            Dict containing 'face_crop' (112x112 RGB), 'box' (x, y, w, h), and 'is_fallback' (bool).
         """
         if student_crop is None or student_crop.size == 0:
             return None
 
         h, w = student_crop.shape[:2]
+        if h < 20 or w < 20:
+            return None
+
+        rgb = cv2.cvtColor(student_crop, cv2.COLOR_BGR2RGB)
+
+        # 1. Primary: MediaPipe Face Detection + 5-point FaceMesh alignment
+        mp_res = self._mp_face.process(rgb)
+        if mp_res.detections:
+            best_det = max(
+                mp_res.detections,
+                key=lambda d: d.location_data.relative_bounding_box.width * d.location_data.relative_bounding_box.height,
+            )
+            rbox = best_det.location_data.relative_bounding_box
+            fx = max(0, int(rbox.xmin * w))
+            fy = max(0, int(rbox.ymin * h))
+            fw = min(w - fx, int(rbox.width * w))
+            fh = min(h - fy, int(rbox.height * h))
+            if fw >= 20 and fh >= 20:
+                # Pad slightly for FaceMesh landmark accuracy, then align to 112x112
+                pad_x, pad_y = int(fw * 0.2), int(fh * 0.2)
+                px1, py1 = max(0, fx - pad_x), max(0, fy - pad_y)
+                px2, py2 = min(w, fx + fw + pad_x), min(h, fy + fh + pad_y)
+                aligned = self._align_with_facemesh(rgb[py1:py2, px1:px2])
+                if aligned is None:
+                    aligned = cv2.resize(rgb[fy:fy + fh, fx:fx + fw], (112, 112), interpolation=cv2.INTER_LINEAR)
+                return {
+                    "face_crop": aligned,
+                    "box": (fx, fy, fw, fh),
+                    "is_fallback": False,
+                }
+
+        # 2. Secondary: OpenCV Haar Cascade on upper body region + 5-point alignment
         gray = cv2.cvtColor(student_crop, cv2.COLOR_BGR2GRAY)
-        
-        # Upper body region is where the face should appear (top 45% of student bounding box)
-        upper_h = max(int(h * 0.45), min(h, 40))
+        upper_h = max(int(h * 0.55), min(h, 40))
         gray_upper = gray[:upper_h, :]
 
         faces = self.cascade.detectMultiScale(
@@ -56,33 +126,30 @@ class FaceDetector:
         )
 
         if len(faces) > 0:
-            # Pick largest detected face in upper region
             faces = sorted(faces, key=lambda f: f[2] * f[3], reverse=True)
             fx, fy, fw, fh = faces[0]
-            face_img = student_crop[fy:fy + fh, fx:fx + fw]
-            face_resized = cv2.resize(face_img, (112, 112), interpolation=cv2.INTER_LINEAR)
-            face_rgb = cv2.cvtColor(face_resized, cv2.COLOR_BGR2RGB)
+            aligned = self._align_with_facemesh(rgb[fy:fy + fh, fx:fx + fw])
+            if aligned is None:
+                aligned = cv2.resize(rgb[fy:fy + fh, fx:fx + fw], (112, 112), interpolation=cv2.INTER_LINEAR)
             return {
-                "face_crop": face_rgb,
+                "face_crop": aligned,
                 "box": (fx, fy, fw, fh),
                 "is_fallback": False
             }
 
-        # Heuristic fallback: Upper center 30% of student crop
-        # Enables feature extraction even when students glance sideways or downwards
+        # 3. Heuristic fallback (never used for automatic identity matching)
         fh_fallback = int(h * 0.28)
         fw_fallback = int(w * 0.55)
         fx_fallback = max(0, (w - fw_fallback) // 2)
         fy_fallback = max(0, int(h * 0.04))
 
-        face_img = student_crop[fy_fallback:fy_fallback + fh_fallback, fx_fallback:fx_fallback + fw_fallback]
+        face_img = rgb[fy_fallback:fy_fallback + fh_fallback, fx_fallback:fx_fallback + fw_fallback]
         if face_img.size == 0:
             return None
 
         face_resized = cv2.resize(face_img, (112, 112), interpolation=cv2.INTER_LINEAR)
-        face_rgb = cv2.cvtColor(face_resized, cv2.COLOR_BGR2RGB)
         return {
-            "face_crop": face_rgb,
+            "face_crop": face_resized,
             "box": (fx_fallback, fy_fallback, fw_fallback, fh_fallback),
             "is_fallback": True
         }

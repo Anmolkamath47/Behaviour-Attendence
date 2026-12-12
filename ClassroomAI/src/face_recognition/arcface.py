@@ -119,7 +119,7 @@ class ArcFaceEmbedder:
     - Native PyTorch CPU execution fallback
     """
 
-    def __init__(self, model_path: Optional[str] = None, verified_weights: bool = False):
+    def __init__(self, model_path: Optional[str] = None, verified_weights: Optional[bool] = None):
         self.project_root = Path(__file__).resolve().parent.parent.parent
         pretrained_path = self.project_root / "models" / "arcface" / "w600k_mbf.onnx"
         fallback_path = self.project_root / "models" / "arcface" / "arcface.onnx"
@@ -151,13 +151,16 @@ class ArcFaceEmbedder:
         if self.ort_session is None:
             self._init_pytorch_and_export_onnx()
 
-        # Keep automatic identity assignment gated until verified_weights=True is explicitly enabled
-        # after genuine pretrained weights + enrollment + matching validation.
-        self.is_weights_verified = bool(verified_weights and self.is_pretrained_loaded)
+        # Enable automatic matching only when genuine pretrained weights (w600k_mbf.onnx) are loaded
+        # (unless explicitly disabled via verified_weights=False).
+        if verified_weights is None:
+            self.is_weights_verified = self.is_pretrained_loaded
+        else:
+            self.is_weights_verified = bool(verified_weights and self.is_pretrained_loaded)
+
         if not self.is_weights_verified:
             logger.warning(
-                "Automatic biometric identity assignment is gated (is_weights_verified=False) "
-                "until enrollment & matching validation is enabled."
+                "Automatic biometric identity assignment is disabled (is_weights_verified=False)."
             )
 
     def _init_pytorch_and_export_onnx(self):

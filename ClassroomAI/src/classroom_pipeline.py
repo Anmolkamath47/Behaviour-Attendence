@@ -65,7 +65,7 @@ class ClassroomAIPipeline:
         self.detector = self.tracker  # Single shared YOLO model instance
         self.face_detector = FaceDetector()
         self.embedder = ArcFaceEmbedder()
-        self.face_matcher = FaceMatcher(similarity_threshold=0.55)
+        self.face_matcher = FaceMatcher(similarity_threshold=0.45)
         self.behaviour_engine = BehaviourEngine()
         self.attendance_engine = AttendanceEngine(session_id, lecture_duration_minutes)
 
@@ -158,7 +158,7 @@ class ClassroomAIPipeline:
         phone_boxes = [
             obj["box"]
             for obj in tracking_result.get("objects", [])
-            if obj.get("class_name") == "cell phone"
+            if obj.get("class_name") == "cell phone" and obj.get("confidence", 0.0) >= 0.45
         ]
 
         frame_observations = []
@@ -170,10 +170,9 @@ class ClassroomAIPipeline:
             if crop.size == 0:
                 continue
 
-            # Check if phone is nearby this student
+            # Check if phone overlaps or is inside this student's bounding box
             phone_nearby = any(
-                abs(student.center[0] - ((px1 + px2) // 2)) < 60 and
-                abs(student.center[1] - ((py1 + py2) // 2)) < 80
+                x1 <= ((px1 + px2) // 2) <= x2 and y1 <= ((py1 + py2) // 2) <= y2
                 for px1, py1, px2, py2 in phone_boxes
             )
 
@@ -204,6 +203,12 @@ class ClassroomAIPipeline:
                             identity_confidence = match.similarity
                         else:
                             uncertainty_reason = "NO_IDENTITY_MATCH"
+                            logger.info(
+                                "Track %d face match below threshold (sim=%.3f < %.2f)",
+                                student.track_id,
+                                match.similarity,
+                                self.face_matcher.similarity_threshold,
+                            )
             else:
                 is_verified = True
                 match_status = "VERIFIED"
@@ -224,6 +229,11 @@ class ClassroomAIPipeline:
                     timestamp=timestamp,
                     is_verified_identity=True,
                     confidence=identity_confidence
+                )
+                self.attendance_engine.record_behaviour_observation(
+                    student_id=matched_student_id,
+                    behaviour=obs.primary_behaviour,
+                    is_observable=obs.is_observable,
                 )
                 if matched_student_id in self.timelines:
                     self.timelines[matched_student_id].record_activity_sample(
@@ -249,9 +259,11 @@ class ClassroomAIPipeline:
                 if uncertainty_reason:
                     track_info["reason"] = uncertainty_reason
 
+            profile = self.face_matcher.registry.get(matched_student_id) if matched_student_id else None
             frame_observations.append({
                 "track_id": student.track_id,
                 "student_id": matched_student_id,
+                "student_name": profile.full_name if (profile and is_verified) else None,
                 "box": student.box,
                 "behaviour": obs.primary_behaviour,
                 "confidence": obs.confidence,
