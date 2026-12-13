@@ -15,10 +15,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 
-# Install CPU PyTorch + core ML & FastAPI dependencies
+# Install CPU PyTorch + core ML & FastAPI dependencies (keep CPU-only index to avoid CUDA bloat)
 RUN pip install --upgrade pip && \
-    pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu && \
-    pip install \
+    pip install --extra-index-url https://download.pytorch.org/whl/cpu \
+      torch \
+      torchvision \
       ultralytics \
       opencv-python-headless \
       mediapipe==0.10.21 \
