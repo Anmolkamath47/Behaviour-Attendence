@@ -128,6 +128,13 @@ class BehaviourEngine:
             primary_behaviour = "raising_hand"
             confidence = max(0.75, posture.hand_raised_confidence)
         elif (
+            (posture.hands_near_desk or book_nearby)
+            and (posture.head_down or (head_orient.is_valid and 10.0 <= head_orient.pitch < 35.0))
+            and (not head_orient.is_valid or abs(head_orient.yaw) < 38.0)
+        ):
+            primary_behaviour = "writing"
+            confidence = 0.78
+        elif (
             head_orient.is_valid and head_orient.pitch >= 28.0 and not posture.hands_near_desk and not book_nearby
         ) or (
             posture.head_down and not facing_up_or_forward and not posture.hands_near_desk and not book_nearby
@@ -137,20 +144,13 @@ class BehaviourEngine:
         elif head_orient.is_valid and head_orient.direction in ("LOOKING_LEFT", "LOOKING_RIGHT"):
             primary_behaviour = "looking_away"
             confidence = 0.80
-        elif (
-            posture.hands_near_desk and (book_nearby or (head_orient.is_valid and 12.0 <= head_orient.pitch < 28.0))
-        ) or (
-            book_nearby and head_orient.is_valid and 12.0 <= head_orient.pitch < 28.0
-        ):
-            primary_behaviour = "writing"
-            confidence = 0.78
         elif posture.hands_near_face and not posture.head_down:
             primary_behaviour = "head_resting_on_hand"
             confidence = 0.75
         elif head_orient.is_valid and head_orient.direction in ("FACING_FORWARD", "LOOKING_UP"):
             primary_behaviour = "facing_teaching_area"
             confidence = 0.85
-        elif posture.is_valid and not posture.head_down:
+        elif posture.is_valid and posture.nose_visible and not posture.head_down:
             primary_behaviour = "facing_teaching_area"
             confidence = 0.72
         else:

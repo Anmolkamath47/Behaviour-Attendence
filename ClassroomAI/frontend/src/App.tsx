@@ -12,7 +12,6 @@ import {
   Square,
   History,
   RefreshCw,
-  UserCheck,
   Plus,
   Sun,
   Moon,
@@ -37,7 +36,6 @@ import {
   Classroom,
   EnrolledStudent,
   LectureSession,
-  ManualReviewQueue,
   RecordedVideoItem,
   SessionBehaviourSummary,
   Student,
@@ -78,7 +76,6 @@ export default function App() {
   const [recordedVideos, setRecordedVideos] = useState<RecordedVideoItem[]>([]);
 
   const [attendance, setAttendance] = useState<AttendanceRecordItem[]>([]);
-  const [reviewQueue, setReviewQueue] = useState<ManualReviewQueue | null>(null);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [behaviourSummary, setBehaviourSummary] = useState<SessionBehaviourSummary | null>(null);
   const [timelineStudentId, setTimelineStudentId] = useState<string>('');
@@ -102,8 +99,6 @@ export default function App() {
   } | null>(null);
   const [overrideReason, setOverrideReason] = useState('');
   const [teacherName, setTeacherName] = useState('Teacher');
-
-  const [trackSelections, setTrackSelections] = useState<Record<number, string>>({});
 
   const [newClassroomName, setNewClassroomName] = useState('');
   const [newRoomNumber, setNewRoomNumber] = useState('');
@@ -173,21 +168,18 @@ export default function App() {
   const loadSessionData = useCallback(async (sessionId: string) => {
     if (!sessionId) {
       setAttendance([]);
-      setReviewQueue(null);
       setAuditLogs([]);
       setBehaviourSummary(null);
       setStudentTimeline(null);
       return;
     }
     try {
-      const [att, rev, aud, beh] = await Promise.all([
+      const [att, aud, beh] = await Promise.all([
         api.getSessionAttendance(sessionId),
-        api.getManualReviewQueue(sessionId),
         api.getSessionAuditLog(sessionId),
         api.getSessionBehaviour(sessionId),
       ]);
       setAttendance(att);
-      setReviewQueue(rev);
       setAuditLogs(aud);
       setBehaviourSummary(beh);
     } catch (err) {
@@ -322,8 +314,8 @@ export default function App() {
                         octx.strokeStyle = obs.is_verified ? '#10b981' : '#f59e0b';
                         octx.lineWidth = 3;
                         octx.strokeRect(x1, y1, x2 - x1, y2 - y1);
-                        const nameOrStatus = obs.is_verified ? (obs.student_name || 'VERIFIED') : 'UNCERTAIN';
-                        const label = `#${obs.track_id} ${nameOrStatus} • ${obs.behaviour}`;
+                        const nameOrStatus = obs.student_name || (obs.is_verified ? 'VERIFIED' : 'Unknown');
+                        const label = `${nameOrStatus} • ${obs.behaviour}`;
                         octx.fillStyle = obs.is_verified ? '#10b981' : '#f59e0b';
                         octx.font = 'bold 14px sans-serif';
                         octx.fillText(label, x1, Math.max(18, y1 - 6));
@@ -386,21 +378,6 @@ export default function App() {
       await loadSessionData(selectedSessionId);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to submit manual override.');
-    } finally {
-      setActionLoading(false);
-    }
-  };
-
-  const handleConfirmTrack = async (trackId: number) => {
-    const studentId = trackSelections[trackId];
-    if (!selectedSessionId || !studentId) return;
-    setActionLoading(true);
-    setError(null);
-    try {
-      await api.confirmTrackIdentity(selectedSessionId, trackId, studentId);
-      await loadSessionData(selectedSessionId);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to confirm track identity.');
     } finally {
       setActionLoading(false);
     }
@@ -565,9 +542,9 @@ export default function App() {
 
   const totalCount = enrolledStudents.length || attendance.length;
   const presentCount = combinedAttendanceRows.filter((s) => s.status === 'PRESENT').length;
-  const reviewCount =
-    combinedAttendanceRows.filter((s) => s.status === 'NEEDS_MANUAL_REVIEW' || s.manual_review_required).length +
-    (reviewQueue?.uncertain_tracks.length || 0);
+  const reviewCount = combinedAttendanceRows.filter(
+    (s) => s.status === 'NEEDS_MANUAL_REVIEW' || s.manual_review_required
+  ).length;
   const belowCount = combinedAttendanceRows.filter((s) => s.status === 'BELOW_REQUIRED_ATTENDANCE').length;
   const classAvgPct =
     combinedAttendanceRows.length > 0
@@ -926,49 +903,6 @@ export default function App() {
 
           {!loading && activeTab === 'attendance' && (
             <div className="space-y-4">
-              {reviewQueue && reviewQueue.uncertain_tracks.length > 0 && (
-                <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-xl p-4 space-y-3">
-                  <div className="flex items-center space-x-2 text-amber-900 dark:text-amber-200 text-xs font-semibold">
-                    <UserCheck className="w-4 h-4 text-amber-600" />
-                    <span>Uncertain Tracks Requiring Teacher Identity Confirmation</span>
-                  </div>
-                  <div className="divide-y divide-amber-200/60 dark:divide-amber-800/60">
-                    {reviewQueue.uncertain_tracks.map((trk) => (
-                      <div key={trk.track_id} className="py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <div className="text-amber-900 dark:text-amber-200">
-                          <span className="font-mono font-semibold">Track #{trk.track_id}</span> •{' '}
-                          <span>{trk.observations} observations</span> •{' '}
-                          <span className="opacity-80">{trk.reason}</span>
-                        </div>
-                        <div className="flex items-center space-x-2">
-                          <select
-                            value={trackSelections[trk.track_id] || ''}
-                            onChange={(e) =>
-                              setTrackSelections((prev) => ({ ...prev, [trk.track_id]: e.target.value }))
-                            }
-                            className="text-xs border border-amber-300 dark:border-amber-700 rounded px-2 py-1 bg-white dark:bg-slate-800"
-                          >
-                            <option value="">Select enrolled student...</option>
-                            {enrolledStudents.map((s) => (
-                              <option key={s.id} value={s.id}>
-                                {s.roll_number} — {s.full_name}
-                              </option>
-                            ))}
-                          </select>
-                          <button
-                            disabled={!trackSelections[trk.track_id] || actionLoading}
-                            onClick={() => handleConfirmTrack(trk.track_id)}
-                            className="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded font-medium disabled:opacity-50"
-                          >
-                            Confirm Identity
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
               <div className={`${CARD_CLS} overflow-hidden`}>
                 <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800">
                   <h2 className="text-sm font-semibold">Verified Presence Records</h2>

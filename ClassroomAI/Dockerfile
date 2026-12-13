@@ -33,6 +33,8 @@ RUN pip install --upgrade pip && \
       uvicorn[standard] \
       pydantic \
       sqlalchemy \
+      psycopg2-binary \
+      python-dotenv \
       pyjwt \
       passlib[bcrypt] \
       bcrypt \

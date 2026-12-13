@@ -65,14 +65,17 @@ class ClassroomAIPipeline:
         self.detector = self.tracker  # Single shared YOLO model instance
         self.face_detector = FaceDetector()
         self.embedder = ArcFaceEmbedder()
-        self.face_matcher = FaceMatcher(similarity_threshold=0.40)
+        self.face_matcher = FaceMatcher(similarity_threshold=0.35)
         self.behaviour_engine = BehaviourEngine()
         self.attendance_engine = AttendanceEngine(session_id, lecture_duration_minutes)
 
         # Track ID to Student ID cautious association mapping (temporary, pruned on track loss)
         self.track_to_student: Dict[int, str] = {}
         self.track_identity_confidence: Dict[int, float] = {}
-        # Physical presence of unrecognized/uncertain tracks for teacher review
+        # Sequential labels for undetected students: track_id -> "Unknown 1", "Unknown 2", ...
+        self.track_to_unknown_label: Dict[int, str] = {}
+        self._next_unknown_idx: int = 1
+        # Physical presence of unrecognized/uncertain tracks
         self.uncertain_tracks: Dict[int, Dict[str, Any]] = {}
         # Timelines per verified student
         self.timelines: Dict[str, StudentObservationTimeline] = {}
@@ -153,6 +156,7 @@ class ClassroomAIPipeline:
         for pruned_id in tracking_result.get("pruned_tracks", []):
             self.track_to_student.pop(pruned_id, None)
             self.track_identity_confidence.pop(pruned_id, None)
+            self.track_to_unknown_label.pop(pruned_id, None)
 
         # 2. Contextual Object Detections (Phones, Books) from the same YOLO pass
         phone_boxes = [
@@ -233,7 +237,9 @@ class ClassroomAIPipeline:
             )
 
             # 6. Physical Attendance Logging (Strict 75% Rule)
+            unknown_label: Optional[str] = None
             if matched_student_id and is_verified:
+                self.track_to_unknown_label.pop(student.track_id, None)
                 self.attendance_engine.record_presence(
                     student_id=matched_student_id,
                     timestamp=timestamp,
@@ -253,17 +259,24 @@ class ClassroomAIPipeline:
                         is_observable=obs.is_observable
                     )
             else:
+                if student.track_id not in self.track_to_unknown_label:
+                    self.track_to_unknown_label[student.track_id] = f"Unknown {self._next_unknown_idx}"
+                    self._next_unknown_idx += 1
+                unknown_label = self.track_to_unknown_label[student.track_id]
+
                 # Track physical presence without assigning an unverified identity
                 track_info = self.uncertain_tracks.setdefault(
                     student.track_id,
                     {
                         "track_id": student.track_id,
+                        "unknown_label": unknown_label,
                         "first_seen": timestamp,
                         "last_seen": timestamp,
                         "observations": 0,
                         "reason": uncertainty_reason or "UNKNOWN",
                     }
                 )
+                track_info["unknown_label"] = unknown_label
                 track_info["last_seen"] = timestamp
                 track_info["observations"] += 1
                 if uncertainty_reason:
@@ -273,7 +286,7 @@ class ClassroomAIPipeline:
             frame_observations.append({
                 "track_id": student.track_id,
                 "student_id": matched_student_id,
-                "student_name": profile.full_name if (profile and is_verified) else None,
+                "student_name": profile.full_name if (profile and is_verified) else unknown_label,
                 "box": student.box,
                 "behaviour": obs.primary_behaviour,
                 "confidence": obs.confidence,

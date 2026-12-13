@@ -51,7 +51,7 @@ class HeadPoseEstimator:
     def __init__(
         self,
         pitch_down_threshold: float = 28.0,
-        yaw_turn_threshold: float = 25.0,
+        yaw_turn_threshold: float = 30.0,
         mouth_open_threshold: float = 0.25,
         min_detection_confidence: float = 0.4,
     ):
@@ -96,9 +96,19 @@ class HeadPoseEstimator:
 
         results = self._face_mesh.process(rgb)
         if not results.multi_face_landmarks:
-            pad = max(12, int(min(h, w) * 0.15))
+            # Retry on upper 55% (head region) upscaled for wide-angle classroom CCTV crops
+            uh = max(24, int(h * 0.55))
+            upper = rgb[:uh, :]
+            if upper.shape[1] < 240:
+                scale = 240.0 / max(1, upper.shape[1])
+                upper = cv2.resize(
+                    upper,
+                    (240, max(24, int(upper.shape[0] * scale))),
+                    interpolation=cv2.INTER_CUBIC,
+                )
+            pad = max(12, int(min(upper.shape[0], upper.shape[1]) * 0.15))
             padded_rgb = cv2.copyMakeBorder(
-                rgb, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=(0, 0, 0)
+                upper, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=(0, 0, 0)
             )
             results = self._face_mesh.process(padded_rgb)
             if not results.multi_face_landmarks:

@@ -40,6 +40,7 @@ class PostureFeatures:
     hands_near_desk: bool         # Wrists positioned near or below hip/desk level
     hands_near_face: bool         # Wrist positioned near nose/ear region
     head_down: bool = False       # Nose dropped to/near shoulder line (sleeping/head down)
+    nose_visible: bool = False    # True when face/nose is visible (not turned away)
     is_valid: bool = True
 
 
@@ -60,7 +61,7 @@ class PostureAnalyzer:
     MediaPipe Pose upper-body analyzer for CPU execution.
     """
 
-    def __init__(self, min_detection_confidence: float = 0.4, min_visibility: float = 0.35):
+    def __init__(self, min_detection_confidence: float = 0.35, min_visibility: float = 0.20):
         self.min_visibility = min_visibility
         self._mp_pose = mp.solutions.pose
         self._pose = self._mp_pose.Pose(
@@ -83,6 +84,13 @@ class PostureAnalyzer:
             return _invalid_posture()
 
         rgb = cv2.cvtColor(crop, cv2.COLOR_BGR2RGB)
+        if rgb.shape[1] < 160:
+            scale = 160.0 / max(1, rgb.shape[1])
+            rgb = cv2.resize(
+                rgb,
+                (160, max(32, int(rgb.shape[0] * scale))),
+                interpolation=cv2.INTER_CUBIC,
+            )
         results = self._pose.process(rgb)
         if not results.pose_landmarks:
             return _invalid_posture()
@@ -128,27 +136,28 @@ class PostureAnalyzer:
         hand_raised_conf = 0.0
         hands_near_desk = False
         hands_near_face = False
+        nose_visible = bool(getattr(nose, "visibility", 0.0) >= 0.5)
         # Head down: nose drops genuinely close to or below the shoulder line
         head_down = bool(
             self._is_visible(nose) and nose.y >= (shoulder_mid_y - 0.05 * shoulder_width)
         )
 
-        visible_wrists = [w for w in (l_wr, r_wr) if self._is_visible(w)]
+        visible_wrists = [w for w in (l_wr, r_wr) if getattr(w, "visibility", 0.0) >= 0.5]
         for wr in visible_wrists:
             # In image coordinates, smaller y = higher in frame
             if wr.y < (shoulder_mid_y - 0.12 * shoulder_width):
                 hand_raised = True
                 hand_raised_conf = max(hand_raised_conf, round(float(np.clip(wr.visibility, 0.0, 1.0)), 3))
 
-            # Hands near desk: wrist below shoulder line and head is NOT slumped down
-            if not head_down and wr.y > (shoulder_mid_y + 0.35 * shoulder_width):
+            # Hands near desk: wrist below shoulder line (independent of head_down so writing is detected)
+            if wr.y > (shoulder_mid_y + 0.20 * shoulder_width):
                 hands_near_desk = True
 
             # Hands near face: wrist close to visible nose or ears
             for head_lm in (nose, l_ear, r_ear):
                 if self._is_visible(head_lm):
                     dist = math.hypot(wr.x - head_lm.x, wr.y - head_lm.y)
-                    if dist < 0.55 * shoulder_width:
+                    if dist < 0.45 * shoulder_width:
                         hands_near_face = True
 
         return PostureFeatures(
@@ -159,5 +168,6 @@ class PostureAnalyzer:
             hands_near_desk=hands_near_desk,
             hands_near_face=hands_near_face,
             head_down=head_down,
+            nose_visible=nose_visible,
             is_valid=True,
         )

@@ -56,10 +56,15 @@ class FaceDetector:
         if not res.multi_face_landmarks:
             return None
         lms = res.multi_face_landmarks[0].landmark
-        # 33=viewer-left eye outer, 263=viewer-right eye outer, 1=nose, 61=viewer-left mouth, 291=viewer-right mouth
+        # Eye centers: midpoint of outer/inner corners (33+133)/2 and (362+263)/2
+        # 1=nose tip, 61=viewer-left mouth, 291=viewer-right mouth
+        le_x = (lms[33].x + lms[133].x) * 0.5 * w
+        le_y = (lms[33].y + lms[133].y) * 0.5 * h
+        re_x = (lms[362].x + lms[263].x) * 0.5 * w
+        re_y = (lms[362].y + lms[263].y) * 0.5 * h
         src = np.array([
-            [lms[33].x * w, lms[33].y * h],
-            [lms[263].x * w, lms[263].y * h],
+            [le_x, le_y],
+            [re_x, re_y],
             [lms[1].x * w, lms[1].y * h],
             [lms[61].x * w, lms[61].y * h],
             [lms[291].x * w, lms[291].y * h],
@@ -115,8 +120,15 @@ class FaceDetector:
                     "is_fallback": False,
                 }
 
-        # 1b. Direct FaceMesh on upper 65% of crop (catches close-up faces missed by BlazeFace)
+        # 1b. Direct FaceMesh on upper 65% of crop (upscaled if small for classroom video)
         upper_fm = rgb[:max(20, int(h * 0.65)), :]
+        if upper_fm.shape[1] < 200:
+            scale = 200.0 / max(1, upper_fm.shape[1])
+            upper_fm = cv2.resize(
+                upper_fm,
+                (200, max(20, int(upper_fm.shape[0] * scale))),
+                interpolation=cv2.INTER_CUBIC,
+            )
         aligned_direct = self._align_with_facemesh(upper_fm)
         if aligned_direct is not None:
             return {

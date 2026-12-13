@@ -14,6 +14,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from backend.database.connection import engine, Base
 from backend.api import auth, students, classrooms, attendance, analytics
+from backend.services.session_manager import session_manager
 
 # Create all database tables automatically on startup
 Base.metadata.create_all(bind=engine)
@@ -57,6 +58,11 @@ def root():
 @app.get("/health")
 def health_check():
     return {"status": "UP", "database": "CONNECTED"}
+
+
+@app.on_event("shutdown")
+def on_shutdown():
+    session_manager.release_all_writers()
 
 
 if __name__ == "__main__":

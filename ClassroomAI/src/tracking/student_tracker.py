@@ -63,7 +63,7 @@ class StudentTracker:
     def __init__(
         self,
         model_path: Optional[str] = None,
-        conf_threshold: float = 0.25,
+        conf_threshold: float = 0.12,
         iou_threshold: float = 0.45,
         max_occlusion_frames: int = 30,
         device: str = "cpu",
@@ -90,6 +90,10 @@ class StudentTracker:
         self.model_path = self._resolve_model_path(model_path)
         logger.info(f"Loading YOLO tracking model from: {self.model_path}")
         self.model = YOLO(self.model_path)
+
+        project_root = Path(__file__).resolve().parent.parent.parent
+        custom_tracker = project_root / "models" / "yolo" / "classroom_bytetrack.yaml"
+        self.tracker_cfg = str(custom_tracker) if custom_tracker.exists() else "bytetrack.yaml"
 
         # Active student tracks: track_id -> TrackedStudent
         self.tracks: Dict[int, TrackedStudent] = {}
@@ -125,14 +129,16 @@ class StudentTracker:
         height, width = frame.shape[:2]
 
         target_classes = [0, 67, 73] if self.track_classroom_objects else [0]
+        infer_imgsz = 1280 if max(width, height) >= 960 else 640
 
         # Run ByteTrack tracking (single YOLO pass for person + optional classroom objects)
         results = self.model.track(
             source=frame,
+            imgsz=infer_imgsz,
             conf=self.conf_threshold,
             iou=self.iou_threshold,
             classes=target_classes,
-            tracker="bytetrack.yaml",
+            tracker=self.tracker_cfg,
             persist=True,
             device=self.device,
             verbose=False

@@ -246,20 +246,20 @@ def list_recorded_videos(db: Session = Depends(get_db)):
     items = []
     if RECORDED_SESSIONS_DIR.exists():
         for video_file in sorted(RECORDED_SESSIONS_DIR.glob("*.mp4"), key=lambda p: p.stat().st_mtime, reverse=True):
+            if video_file.stat().st_size <= 1024:
+                continue
             sess_id = video_file.stem
             session = db.query(LectureSession).filter(LectureSession.id == sess_id).first()
-            classroom = (
-                db.query(Classroom).filter(Classroom.id == session.classroom_id).first()
-                if session
-                else None
-            )
+            if not session:
+                continue
+            classroom = db.query(Classroom).filter(Classroom.id == session.classroom_id).first()
             items.append({
                 "session_id": sess_id,
-                "classroom_id": session.classroom_id if session else None,
+                "classroom_id": session.classroom_id,
                 "classroom_name": classroom.name if classroom else "Unknown",
-                "subject_title": session.subject_title if session else sess_id,
-                "status": session.status if session else "COMPLETED",
-                "start_time": session.start_time.isoformat() if session and session.start_time else None,
+                "subject_title": session.subject_title,
+                "status": session.status,
+                "start_time": session.start_time.isoformat() if session.start_time else None,
                 "file_size_mb": round(video_file.stat().st_size / (1024 * 1024), 2),
                 "video_url": f"/api/classrooms/sessions/{sess_id}/recorded-video",
             })

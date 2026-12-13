@@ -45,8 +45,8 @@ def _annotate_session_frame(frame: np.ndarray, result: Dict[str, Any]) -> np.nda
         color = (16, 185, 129) if is_verified else (0, 165, 255)  # Emerald or Amber in BGR
         cv2.rectangle(annotated, (x1, y1), (x2, y2), color, 2, cv2.LINE_AA)
 
-        name = obs.get("student_name") if is_verified else None
-        ident_text = name or ("VERIFIED" if is_verified else "UNCERTAIN")
+        name = obs.get("student_name")
+        ident_text = name or ("VERIFIED" if is_verified else "Unknown")
         beh = obs.get("behaviour", "other_or_unknown")
         conf = int(round(float(obs.get("confidence", 0.0)) * 100))
         label = f"#{obs['track_id']} {ident_text} | {beh} ({conf}%)"
@@ -101,6 +101,21 @@ class SessionManager:
     def get_context(self, session_id: str) -> Optional[ActiveSessionContext]:
         with self._lock:
             return self._sessions.get(session_id)
+
+    def ensure_active_context(self, session: LectureSession, db: Session) -> ActiveSessionContext:
+        """Recover in-memory pipeline for an ACTIVE DB session after a server restart."""
+        ctx = self.get_context(session.id)
+        if ctx:
+            return ctx
+        classroom = db.query(Classroom).filter(Classroom.id == session.classroom_id).first()
+        if not classroom:
+            raise RuntimeError(f"Classroom {session.classroom_id} not found for session {session.id}.")
+        logger.info("Recovering active pipeline context for session %s after restart.", session.id)
+        self.start_session(session=session, classroom=classroom, db=db)
+        ctx = self.get_context(session.id)
+        if not ctx:
+            raise RuntimeError(f"Pipeline is not active for session {session.id}.")
+        return ctx
 
     def start_session(
         self,
@@ -203,7 +218,7 @@ class SessionManager:
 
         ctx = self.get_context(session_id)
         if not ctx:
-            raise RuntimeError(f"Pipeline is not active for session {session_id}.")
+            ctx = self.ensure_active_context(session, db)
 
         with ctx.lock:
             if ctx.stop_event.is_set():
@@ -218,10 +233,18 @@ class SessionManager:
                 out_path = RECORDED_SESSIONS_DIR / f"{session_id}.mp4"
                 writer = cv2.VideoWriter(
                     str(out_path),
-                    cv2.VideoWriter_fourcc(*"mp4v"),
+                    cv2.VideoWriter_fourcc(*"avc1"),
                     5.0,
                     (w, h),
                 )
+                if not writer.isOpened():
+                    writer.release()
+                    writer = cv2.VideoWriter(
+                        str(out_path),
+                        cv2.VideoWriter_fourcc(*"mp4v"),
+                        5.0,
+                        (w, h),
+                    )
                 if writer.isOpened():
                     ctx.video_writer = writer
                     ctx.recorded_video_path = out_path
@@ -289,7 +312,14 @@ class SessionManager:
         """Process frames synchronously from a camera index, RTSP URL, or video file."""
         ctx = self.get_context(session_id)
         if not ctx:
-            raise RuntimeError(f"Pipeline is not active for session {session_id}.")
+            db = db_factory()
+            try:
+                session = db.query(LectureSession).filter(LectureSession.id == session_id).first()
+                if not session or session.status != "ACTIVE":
+                    raise RuntimeError(f"Pipeline is not active for session {session_id}.")
+                ctx = self.ensure_active_context(session, db)
+            finally:
+                db.close()
 
         cap_source: Any = int(source) if source.isdigit() else source
         cap = cv2.VideoCapture(cap_source)
@@ -407,6 +437,16 @@ class SessionManager:
             "persisted_records": persisted_count,
             "summary": summary,
         }
+
+    def release_all_writers(self) -> None:
+        """Finalize any open video writers on server shutdown so MP4 moov atoms are written."""
+        with self._lock:
+            contexts = list(self._sessions.values())
+        for ctx in contexts:
+            with ctx.lock:
+                if ctx.video_writer is not None:
+                    ctx.video_writer.release()
+                    ctx.video_writer = None
 
 
 # Shared singleton instance used by FastAPI routers
