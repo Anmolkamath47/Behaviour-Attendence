@@ -15,11 +15,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 
-# Install CPU PyTorch + core ML & FastAPI dependencies (keep CPU-only index to avoid CUDA bloat)
+# Install CPU PyTorch + core ML & FastAPI dependencies
 RUN pip install --upgrade pip && \
-    pip install --extra-index-url https://download.pytorch.org/whl/cpu \
-      torch \
-      torchvision \
+    pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu && \
+    pip install \
       ultralytics \
       opencv-python-headless \
       mediapipe==0.10.21 \
@@ -34,8 +33,6 @@ RUN pip install --upgrade pip && \
       uvicorn[standard] \
       pydantic \
       sqlalchemy \
-      psycopg2-binary \
-      python-dotenv \
       pyjwt \
       passlib[bcrypt] \
       bcrypt \
